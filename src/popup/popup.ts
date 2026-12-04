@@ -1,29 +1,24 @@
 import { en } from "../i18n/en";
+import { el } from "../shared/dom";
 import { chromeKv } from "../shared/kv";
 import { JOB_KEY, LOGS_KEY, appendLogEntries, readJob } from "../shared/job-store";
 import { createLogger, makeEntry, type Logger } from "../shared/log";
 import type { StartRequest, StartResponse, TargetTab } from "../shared/messages";
-import { DPR_OPTIONS, isDelay, isDpr, type CaptureMode, type Dpr, type Delay, type JobState, type LogEntry, type Prefs, type SizePreset, type Theme } from "../shared/types";
-import { DEFAULT_PREFS, loadPrefs, resetPrefs, savePrefs } from "../settings/settings-store";
+import { classifyUrl, unsupportedErrorCode } from "../shared/urls";
+import { DPR_OPTIONS, isDelay, isDpr, type CaptureMode, type Dpr, type Delay, type JobState, type LogEntry, type Prefs, type SizePreset } from "../shared/types";
+import { DEFAULT_PREFS, PREFS_KEY, loadPrefs, resetPrefs, savePrefs } from "../settings/settings-store";
 import { ALL_PRESETS, DEVICE_PRESETS, RESOLUTION_PRESETS, addSavedSize, monitorPreset, removeSavedSize } from "../settings/presets";
 import { FREE, RATIOS, heightFor, isRatioId, ratioOfSize, widthFor } from "../validation/ratios";
 import { allowedDprs, assessOutput, LIMITS, toMegapixels, validateCaptureOptions, validateRequest, type FieldKey } from "../validation/dimensions";
 import { ConsolePanel } from "./console-panel";
 import { createBackdrop, type Backdrop } from "./backdrop";
 import { Dropdown } from "./dropdown";
-import { attachRipples, cancelCountUp, countUp, placeThumb, pulse, scramble, setMotion, switchTheme } from "./motion";
+import { attachRipples, cancelCountUp, countUp, placeThumb, pulse, scramble, setMotion } from "./motion";
 import { hydrateButtons } from "../ui/button";
 import { enrichMotion } from "../ui/motion-extra";
-import { applyBrandTheme } from "../ui/brand";
 
 const local = chromeKv(chrome.storage.local);
 const session = chromeKv(chrome.storage.session);
-
-const el = <T extends HTMLElement>(id: string): T => {
-  const node = document.getElementById(id);
-  if (!node) throw new Error(`Missing element #${id}`);
-  return node as T;
-};
 
 const presetSelect = el<HTMLSelectElement>("preset");
 const widthInput = el<HTMLInputElement>("width");
@@ -44,7 +39,6 @@ const qualityInput = el<HTMLInputElement>("quality");
 const warmUpBox = el<HTMLInputElement>("warm-up");
 const motionBox = el<HTMLInputElement>("motion");
 const delaySelect = el<HTMLSelectElement>("delay");
-const darkModeBox = el<HTMLInputElement>("dark-mode");
 const hideFixedBox = el<HTMLInputElement>("hide-fixed");
 const saveAsBox = el<HTMLInputElement>("save-as");
 const copyBox = el<HTMLInputElement>("copy-clipboard");
@@ -56,6 +50,10 @@ const deleteSizeBtn = el<HTMLButtonElement>("delete-size");
 const resetBtn = el<HTMLButtonElement>("reset");
 const captureBtn = el<HTMLButtonElement>("capture");
 const captureLabel = el<HTMLElement>("capture-label");
+const zoomWarning = el<HTMLElement>("zoom-warning");
+const zoomWarningText = el<HTMLElement>("zoom-warning-text");
+const zoomResetBtn = el<HTMLButtonElement>("zoom-reset");
+const fullPageHint = el<HTMLElement>("fullpage-hint");
 const progressCells = Array.from(el("progress").children) as HTMLElement[];
 const statusEl = el<HTMLElement>("status");
 const statusText = el<HTMLElement>("status-text");
@@ -63,7 +61,6 @@ const statusLive = el<HTMLElement>("status-live");
 const frame = el<HTMLElement>("frame");
 const fieldError = el<HTMLElement>("field-error");
 const title = el<HTMLElement>("title");
-const themeToggle = el<HTMLButtonElement>("theme-toggle");
 const helpLink = el<HTMLAnchorElement>("help-link");
 const tabBar = document.querySelector<HTMLElement>(".tab-bar")!;
 const tabs = [1, 2, 3, 4].map((n) => el<HTMLButtonElement>(`tab-${n}`));
@@ -159,12 +156,10 @@ function readForm(): Record<string, unknown> {
     warmUp: warmUpBox.checked,
     confirmLarge: awaitingConfirm,
     delay: currentDelay(),
-    darkMode: darkModeBox.checked,
     hideFixed: hideFixedBox.checked,
     saveAs: saveAsBox.checked,
     copyToClipboard: copyBox.checked,
     annotate: annotateBox.checked,
-    theme: document.documentElement.dataset.theme === "dark" ? "dark" : "light",
     // Picker motion is part of the main Motion switch (and reduced motion).
     overlayMotion: motionBox.checked && !reducedMotion(),
     pickTimeout: pickTimeoutBox.checked,
@@ -184,7 +179,6 @@ function snapshotPrefs(): Prefs {
     warmUp: warmUpBox.checked,
     motion: motionBox.checked,
     delay: currentDelay(),
-    darkMode: darkModeBox.checked,
     hideFixed: hideFixedBox.checked,
     saveAs: saveAsBox.checked,
     copyToClipboard: copyBox.checked,
@@ -328,7 +322,7 @@ function renderDensity(): void {
     ? DPR_OPTIONS
     : allowedDprs(w, h, mode));
   for (const option of dprSelect.options) option.disabled = !allowed.has(Number(option.value));
-  const highest = Math.max(...allowed);
+  const highest = allowed.size > 0 ? Math.max(...allowed) : DPR_OPTIONS[0];
   // Show the user's chosen density whenever this size/mode allows it. If it does not, show the
   // highest valid one — but never overwrite `desiredDpr`, so switching back restores their choice.
   dprSelect.value = String(allowed.has(desiredDpr) ? desiredDpr : highest);
@@ -351,20 +345,27 @@ function renderSizeInfo(): void {
     cancelCountUp(estMp);
     estPx.textContent = "";
     estMp.textContent = "";
+    // Clear the animated value too: re-entering the same megapixel count must count up again
+    // instead of being skipped (which would leave the readout blank).
+    delete estMp.dataset.value;
     receiptValue.textContent = "";
-    el<HTMLElement>("fullpage-hint").hidden = true;
+    fullPageHint.hidden = true;
     return;
   }
   const o = checked.value;
   const format = o.format.toUpperCase();
   const dpr = `${o.dpr}×`;
-  const fullPageHint = el<HTMLElement>("fullpage-hint");
   if (o.mode === "region" || o.mode === "element") {
     cancelCountUp(estMp);
     estPx.textContent = en.ui.selecting;
     estMp.textContent = "";
+    delete estMp.dataset.value;
     fullPageHint.hidden = true;
-    receiptValue.textContent = `${format} · ${dpr}`;
+    // An Area or Element pick is bounded by the current viewport, so show the same receipt shape
+    // as Visible with the largest possible output instead of a bare format string.
+    receiptValue.textContent = en.ui.receiptRegion(
+      Math.round(o.width * o.dpr), Math.round(o.height * o.dpr), format, dpr,
+    );
     return;
   }
   if (o.mode === "fullpage") {
@@ -372,7 +373,8 @@ function renderSizeInfo(): void {
     cancelCountUp(estMp);
     estPx.textContent = en.ui.estimateFull(Math.round(o.width * o.dpr));
     estMp.textContent = "";
-    fullPageHint.textContent = en.ui.fullPageBudget(estimate.outW, estimate.outH, String(toMegapixels(estimate.pixels)));
+    delete estMp.dataset.value;
+    fullPageHint.textContent = en.ui.fullPageBudget(String(toMegapixels(estimate.pixels)));
     fullPageHint.hidden = false;
     receiptValue.textContent = en.ui.receiptFull(Math.round(o.width * o.dpr), format, dpr);
     return;
@@ -427,7 +429,6 @@ function applyPrefs(p: Prefs): void {
   warmUpBox.checked = p.warmUp;
   motionBox.checked = p.motion;
   delaySelect.value = String(isDelay(p.delay) ? p.delay : 0);
-  darkModeBox.checked = p.darkMode;
   hideFixedBox.checked = p.hideFixed;
   saveAsBox.checked = p.saveAs;
   copyBox.checked = p.copyToClipboard;
@@ -444,29 +445,10 @@ function applyPrefs(p: Prefs): void {
   placeThumb(modeGroup);
 }
 
-function setTheme(theme: Theme, animate: boolean): void {
-  const apply = (): void => {
-    document.documentElement.dataset.theme = theme;
-    backdrop?.setDark(theme === "dark");
-    applyBrandTheme(theme);
-  };
-  if (animate) switchTheme(apply);
-  else apply();
-  themeToggle.setAttribute("aria-checked", String(theme === "dark"));
-  themeToggle.setAttribute("aria-label", theme === "dark" ? en.ui.toLight : en.ui.toDark);
-}
-
 function applyMotion(on: boolean): void {
   const enabled = on && !reducedMotion();
   setMotion(enabled);
   backdrop?.setAnimated(enabled);
-}
-
-async function onThemeToggle(): Promise<void> {
-  const next: Theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-  setTheme(next, true);
-  prefs = { ...snapshotPrefs(), theme: next };
-  await savePrefs(local, prefs);
 }
 
 function onMotionChange(): void {
@@ -502,29 +484,51 @@ async function onDeleteSize(): Promise<void> {
 async function onReset(): Promise<void> {
   prefs = await resetPrefs(local);
   applyPrefs(prefs);
-  setTheme(prefs.theme, false);
   applyMotion(prefs.motion);
   log.info(en.ui.settingsReset);
 }
 
 /**
- * Finds the web page to capture, freshly on every CAPTURE press (never cached at popup open, which
- * could go stale if the user switched tabs). In a normal popup the active tab is the page the user
- * clicked on. If that tab is one of our own extension pages (e.g. the Guide), we look for the web
- * page in the same window instead. The `tabs` permission ensures `tab.url` is always readable —
- * without it Chrome 153+ returns `undefined`, which looks like a restricted page.
+ * Finds the page to capture, freshly on every CAPTURE press (never cached at popup open, which
+ * could go stale if the user switched tabs). The active tab is always used — even an unsupported
+ * one — so the worker can report an explicit LOCAL_FILE or RESTRICTED_URL error instead of silently
+ * capturing a different tab. The `tabs` permission ensures `tab.url` is always readable; without it
+ * Chrome 153+ returns `undefined`, which would look like a restricted page.
  */
 async function resolveTargetTab(): Promise<TargetTab | undefined> {
-  const isWebPage = (url?: string): boolean => typeof url === "string" && /^https?:\/\//.test(url);
-  const toTarget = (t?: { id?: number; url?: string }): TargetTab | undefined =>
-    t && typeof t.id === "number" ? { id: t.id, url: t.url } : undefined;
+  const toTarget = async (t?: { id?: number; url?: string }): Promise<TargetTab | undefined> => {
+    if (!t || typeof t.id !== "number") return undefined;
+    let zoom: number | undefined;
+    try {
+      zoom = await chrome.tabs.getZoom(t.id);
+    } catch {
+      // Zoom is advisory only; a failure must never block a capture.
+    }
+    return { id: t.id, url: t.url, zoom };
+  };
 
   const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (active && isWebPage(active.url)) return toTarget(active);
+  return toTarget(active);
+}
 
-  const tabs = await chrome.tabs.query({ currentWindow: true });
-  const webTab = tabs.find((t) => isWebPage(t.url));
-  return toTarget(webTab ?? active);
+/** Same classification as the worker gate, shared via src/shared/urls.ts. */
+function unsupportedReason(url?: string): string | null {
+  if (classifyUrl(url) === "none") return en.errors.NO_ACTIVE_TAB;
+  const code = unsupportedErrorCode(url);
+  return code ? en.errors[code] : null;
+}
+
+let zoomTargetId: number | undefined;
+
+/** Browser zoom is separate from emulated viewport/DPR. Warn clearly, but never block a capture. */
+function showZoomWarning(target?: TargetTab): void {
+  zoomTargetId = target?.id;
+  if (!target || typeof target.zoom !== "number" || Math.abs(target.zoom - 1) < 0.001) {
+    zoomWarning.hidden = true;
+    return;
+  }
+  zoomWarningText.textContent = en.ui.zoomWarning(String(Math.round(target.zoom * 100)));
+  zoomWarning.hidden = false;
 }
 
 async function onCapture(): Promise<void> {
@@ -539,13 +543,27 @@ async function onCapture(): Promise<void> {
   markInvalid([]);
   prefs = snapshotPrefs();
   await savePrefs(local, prefs);
+
+  // Refuse unsupported tabs before touching the button, so the popup never sits in "Capturing"
+  // while the user is looking at a local file or an extension page.
+  const target = await resolveTargetTab();
+  showZoomWarning(target);
+  const reason = unsupportedReason(target?.url);
+  if (reason) {
+    markInvalid([], reason);
+    log.warn(reason);
+    renderJob();
+    statusLive.textContent = en.ui.statusStopped;
+    scramble(statusText, en.ui.statusStopped, 220);
+    return;
+  }
+
   captureBtn.disabled = true;
   captureLabel.textContent = en.ui.starting;
 
   // If the worker cannot be reached, the button is turned back on. Otherwise it would stay stuck.
   let response: StartResponse | undefined;
   try {
-    const target = await resolveTargetTab();
     const request: StartRequest = { type: "START_CAPTURE", options: checked.value, tab: target };
     response = (await chrome.runtime.sendMessage(request)) as StartResponse | undefined;
   } catch {
@@ -590,6 +608,7 @@ function renderJob(): void {
   // reader announces the final message once instead of every scrambled frame.
   if (statusLive.textContent !== text) statusLive.textContent = text;
   if (statusText.textContent !== text) scramble(statusText, text, 420);
+  frame.classList.toggle("is-capturing", running);
 
   const lit = running || status === "done" || status === "failed" ? (job?.progress ?? 0) : -1;
   progressCells.forEach((cell, i) => {
@@ -604,7 +623,7 @@ function renderJob(): void {
   }
 }
 
-/** Moves between the three pages. The page you leave slides away, the new one slides in. */
+/** Moves between the four pages. The page you leave slides away, the new one slides in. */
 function goToPage(target: number): void {
   if (target === currentPage || target < 1 || target > pages.length) return;
   const entering = pages[target - 1];
@@ -654,13 +673,22 @@ function wire(): void {
   });
   for (const node of [
     dprSelect, formatSelect, warmUpBox, delaySelect,
-    darkModeBox, hideFixedBox, saveAsBox, copyBox, annotateBox, notificationsBox, pickTimeoutBox,
+    hideFixedBox, saveAsBox, copyBox, annotateBox, notificationsBox, pickTimeoutBox,
   ]) node.addEventListener("change", commit);
   qualityInput.addEventListener("change", commit);
   qualityInput.addEventListener("input", renderAll);
   motionBox.addEventListener("change", onMotionChange);
-  themeToggle.addEventListener("click", () => void onThemeToggle());
   captureBtn.addEventListener("click", () => void onCapture());
+  zoomResetBtn.addEventListener("click", () => void (async () => {
+    if (typeof zoomTargetId !== "number") return;
+    try {
+      await chrome.tabs.setZoom(zoomTargetId, 1);
+      zoomWarning.hidden = true;
+      log.info(en.logs.zoomDone);
+    } catch {
+      log.warn(en.logs.zoomFailed);
+    }
+  })());
   saveSizeBtn.addEventListener("click", () => void onSaveSize());
   deleteSizeBtn.addEventListener("click", () => void onDeleteSize());
   resetBtn.addEventListener("click", () => void onReset());
@@ -678,7 +706,14 @@ function wire(): void {
       tabs[currentPage - 1]?.focus();
     }
   });
-  window.addEventListener("resize", () => placeThumb(modeGroup));
+  let resizeFrame = 0;
+  window.addEventListener("resize", () => {
+    if (resizeFrame) return;
+    resizeFrame = requestAnimationFrame(() => {
+      resizeFrame = 0;
+      placeThumb(modeGroup);
+    });
+  });
   // Save a pending size change before the popup closes, so the last edit is never lost.
   window.addEventListener("pagehide", flushSave);
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -700,12 +735,25 @@ async function init(): Promise<void> {
   applyTranslations();
   modeGroup.setAttribute("aria-label", en.ui.modeLabel);
   renderRatioSelect();
+  const firstRun = (await local.get(PREFS_KEY))[PREFS_KEY] === undefined;
   prefs = await loadPrefs(local);
-  setTheme(prefs.theme, false);
-  applyMotion(prefs.motion);
   // Read the display once on open. The result is a normal dynamic preset, so selection, syncing,
   // validation and density gating all work exactly as they do for the built-in resolutions.
   monitorEntry = monitorPreset(window.screen.width, window.screen.height);
+  // On a fresh install, start at the user's monitor resolution instead of the generic 1440 × 900.
+  // Existing preferences always win, so a user's chosen size is never overwritten on reopen.
+  if (firstRun && monitorEntry) {
+    prefs = {
+      ...prefs,
+      width: monitorEntry.width,
+      height: monitorEntry.height,
+      dpr: monitorEntry.dpr,
+      ratio: ratioOfSize(monitorEntry.width, monitorEntry.height),
+    };
+    void savePrefs(local, prefs);
+  }
+  applyMotion(prefs.motion);
+  void resolveTargetTab().then(showZoomWarning);
   applyPrefs(prefs);
   job = await readJob(session);
   const stored = (await session.get(LOGS_KEY))[LOGS_KEY];

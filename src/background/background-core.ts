@@ -1,6 +1,6 @@
 import { en } from "../i18n/en";
 import { runCapture, type CaptureEnv } from "../capture/capture-controller";
-import { CaptureError } from "../shared/errors";
+import { CaptureError, toCaptureError } from "../shared/errors";
 import { createLogger, newEntryId } from "../shared/log";
 import { createSessionLogSink, readJob, writeJob } from "../shared/job-store";
 import type { KeyValueArea } from "../shared/kv";
@@ -25,13 +25,19 @@ export function createBackground(config: BackgroundConfig): void {
   const log = env.log ?? createLogger(createSessionLogSink(session));
   let activeJobId: string | null = null;
   let current: JobState | null = null;
+  // Serialise writes just like the log sink: concurrent report() calls must not persist out of order
+  // and leave a stale status in storage (which would show the wrong popup state).
+  let writeQueue: Promise<void> = Promise.resolve();
 
   /** Updates the job record. Only the background writes it; the popup only reads it. */
   function report(jobId: string, patch: Partial<JobState>): void {
     if (!current || current.jobId !== jobId) return;
     if (patch.step && patch.step !== current.step) log.progress(patch.step);
     current = { ...current, ...patch, updatedAt: Date.now() };
-    void writeJob(session, current).catch(() => undefined);
+    const snapshot = current;
+    writeQueue = writeQueue
+      .then(() => writeJob(session, snapshot))
+      .catch(() => undefined);
   }
 
   // The controller reports through the same function that owns `current`.
@@ -72,10 +78,9 @@ export function createBackground(config: BackgroundConfig): void {
         log.warn(en.logs.confirmNeeded(String(toMegapixels(pixels))));
         return;
       }
-      const code = err instanceof CaptureError ? err.code : "UNKNOWN";
-      const message = err instanceof CaptureError ? err.message : en.logs.unexpected;
-      log.error(`${message} [${code}]`);
-      report(jobId, { status: "failed", step: en.steps.stopped, code });
+      const failure = toCaptureError(err);
+      log.error(`${failure.message} [${failure.code}]`);
+      report(jobId, { status: "failed", step: en.steps.stopped, code: failure.code });
     }
   }
 

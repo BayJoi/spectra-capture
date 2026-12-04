@@ -7,13 +7,10 @@ import {
 } from "../../../src/capture/region-picker";
 
 describe("injected picker expressions", () => {
-  test("use the fixed light and dark palettes only", () => {
-    const light = regionOverlayExpression({ theme: "light", motion: true });
-    const dark = regionOverlayExpression({ theme: "dark", motion: true });
+  test("uses the fixed light palette only", () => {
+    const light = regionOverlayExpression({ motion: true });
     expect(light).toContain('"accent":"#c2402b"');
-    expect(dark).toContain('"accent":"#e0543d"');
     expect(light).toContain('"shadow":"4px 4px 0 #2e2118"');
-    expect(dark).toContain('"shadow":"4px 4px 0 #ece4d2"');
   });
 
   test("carry no page-derived values and no legacy scan line or inset veil", () => {
@@ -26,10 +23,10 @@ describe("injected picker expressions", () => {
   });
 
   test("motion off hides the runner and drops the loops", () => {
-    const still = regionOverlayExpression({ theme: "light", motion: false });
+    const still = regionOverlayExpression({ motion: false });
     expect(still).toContain('const MOTION = false');
     expect(still).toContain('runner.style.display = "none"');
-    expect(elementOverlayExpression({ theme: "dark", motion: false })).toContain('const MOTION = false');
+    expect(elementOverlayExpression({ motion: false })).toContain('const MOTION = false');
   });
 
   test("the element picker has a soft, bounce-free transition and a click-only finalize", () => {

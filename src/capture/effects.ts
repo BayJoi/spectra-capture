@@ -1,17 +1,6 @@
 import { DELAY_OPTIONS } from "../shared/types";
 import type { CommandSender } from "./debugger-session";
 
-/** Emulates the site's own dark colour scheme. Restored by the returned function. */
-export async function applyDarkMode(send: CommandSender): Promise<() => Promise<void>> {
-  await send.send("Emulation.setEmulatedMedia", {
-    media: "",
-    features: [{ name: "prefers-color-scheme", value: "dark" }],
-  });
-  return async () => {
-    await send.send("Emulation.setEmulatedMedia", { media: "", features: [] }).catch(() => undefined);
-  };
-}
-
 /** Hides position:fixed/sticky elements so a full-page capture has no repeated headers. */
 const HIDE_FIXED_EXPRESSION = `(() => {
   let n = 0;
@@ -76,14 +65,17 @@ export async function runCountdown(send: CommandSender, seconds: number): Promis
   // Validate at the interpolation point too, so this function is safe regardless of its caller.
   const safe = (DELAY_OPTIONS as readonly number[]).includes(seconds) ? Math.trunc(seconds) : 0;
   if (safe <= 0) return;
+  // Fixed, validated colors — the badge is injected into third-party pages, so it cannot inherit
+  // CSS variables from the extension.
+  const c = { bg: "#2e2118", ink: "#f7f2e6", edge: "#c2402b" };
   const expression = `new Promise((resolve) => {
     const root = document.createElement('div');
     root.setAttribute('data-spectra-countdown', '1');
     const s = root.style;
     s.position = 'fixed'; s.zIndex = '2147483647';
     s.left = '50%'; s.top = '24px'; s.transform = 'translateX(-50%)';
-    s.padding = '12px 20px'; s.background = '#2e2118'; s.color = '#f7f2e6';
-    s.border = '2px solid #e2603b'; s.boxShadow = '6px 6px 0 rgba(0,0,0,0.35)';
+    s.padding = '12px 20px'; s.background = '${c.bg}'; s.color = '${c.ink}';
+    s.border = '2px solid ${c.edge}'; s.boxShadow = '6px 6px 0 rgba(0,0,0,0.35)';
     s.font = '600 13px Inter, system-ui, sans-serif'; s.letterSpacing = '0.08em';
     s.pointerEvents = 'none';
     root.textContent = '${safe}';

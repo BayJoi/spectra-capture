@@ -5,7 +5,7 @@ Use this every time a feature is added, removed or changed. The rule is simple: 
 ## 1. Version numbers
 
 1. Bump `version` in `package.json` and in `public/manifest.json`.
-2. If the behaviour or a limitation changed, update the version strings in `README.md`, `INSTALL.txt`, `src/help/help.html` and `docs/TESTING.md`.
+2. If the behaviour or a limitation changed, update the version strings in `README.md`, `INSTALL.txt`, `src/help/help.html`, `docs/TESTING.md`, `docs/SECURITY.md`, `docs/assets/banner.svg` and `development/tests/integration/README.md`.
 
 ## 2. Code and tests
 
@@ -13,7 +13,7 @@ Use this every time a feature is added, removed or changed. The rule is simple: 
 2. Add or update a unit test in `development/tests/unit/` for any pure logic change.
 3. Add or update a Playwright test in `development/tests/playwright/` for any UI or browser behaviour change.
 4. Run `bun test` and `bun run check` — the build must validate.
-5. Run `bun run e2e:pw`, `bun run e2e:pw:popup`, `bun run e2e:pw:guide` and `bun run e2e:pw:picker`.
+5. Run `bun run verify` for every Playwright suite, or run the suites individually while iterating.
 
 ## 3. Screenshots
 

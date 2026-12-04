@@ -80,6 +80,7 @@ const copies: Array<[string, string]> = [
   ["src/help/help.css", "help.css"],
   ["src/shared/tokens.css", "tokens.css"],
   ["src/ui/button.css", "button.css"],
+  ["src/ui/dropdown.css", "dropdown.css"],
   ["src/ui/motion.css", "motion.css"],
   ["public/manifest.json", "manifest.json"],
   ["LICENSE", "LICENSE.txt"],

@@ -35,14 +35,7 @@ async function main(): Promise<void> {
     assert(shots.length >= 10, `expected the guide's section screenshots, got ${shots.length}`);
     assert(shots.every((image) => image.ok), `a guide screenshot failed to load: ${JSON.stringify(shots)}`);
 
-    await page.click("#theme-toggle");
-    await Bun.sleep(200);
-    const theme = await page.evaluate(() => document.documentElement.dataset.theme);
-    assert(theme === "dark", `theme toggle failed: ${theme}`);
-    const logo = await page.$eval(".hero-logo", (node) => node.getAttribute("src"));
-    assert(logo?.includes("-dark.svg"), `brand artwork did not switch with the theme: ${logo}`);
-
-    console.log(`PASS guide: ${stepCount} steps, ${framed} framed cards, ${shots.length} screenshots, reveal + theme OK`);
+    console.log(`PASS guide: ${stepCount} steps, ${framed} framed cards, ${shots.length} screenshots, reveal OK`);
   } finally {
     await cleanup();
   }

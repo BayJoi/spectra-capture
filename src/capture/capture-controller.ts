@@ -1,5 +1,8 @@
 import { en } from "../i18n/en";
+import { sleep } from "../shared/async";
+import { unsupportedErrorCode } from "../shared/urls";
 import { CaptureError } from "../shared/errors";
+import { writePendingImage } from "../shared/pending-image";
 import type { Logger } from "../shared/log";
 import type { JobState } from "../shared/types";
 import { assessOutput, validateCaptureOptions, type OutputAssessment } from "../validation/dimensions";
@@ -11,11 +14,10 @@ import { CleanupStack } from "./cleanup";
 import type { CdpTransport } from "./debugger-session";
 import { checkDimensions, readImageInfoFromBase64 } from "./image-validation";
 
-export type { Captured, Context } from "./backend";
-
 export interface ActiveTab {
   id?: number;
   url?: string;
+  zoom?: number;
 }
 
 export interface Timeouts {
@@ -35,6 +37,8 @@ export const DEFAULT_TIMEOUTS: Timeouts = { command: 20_000, ready: 15_000, capt
 export interface CaptureEnv {
   transport: CdpTransport;
   getActiveTab(): Promise<ActiveTab | undefined>;
+  /** Temporarily changes a tab's browser zoom. Used to normalise zoom for a capture, then restore it. */
+  setZoom(tabId: number, factor: number): Promise<void>;
   watchNavigation(tabId: number): TabWatch;
   saveImage(jobId: string, base64: string, mime: string, filename: string, saveAs?: boolean): Promise<void>;
   report(jobId: string, patch: Partial<JobState>): void;
@@ -49,16 +53,8 @@ export interface CaptureResult {
   height: number;
 }
 
-/** Only regular web pages. Browser, extension, file and devtools pages are refused. */
-export function isCapturableUrl(url: string | undefined): boolean {
-  if (!url) return false;
-  try {
-    const protocol = new URL(url).protocol;
-    return protocol === "https:" || protocol === "http:";
-  } catch {
-    return false;
-  }
-}
+// URL classification lives in one place; re-exported for the existing unit tests.
+export { isCapturableUrl, isLocalOrExtensionUrl, urlProtocol } from "../shared/urls";
 
 /** The one output-size gate. Used before any browser work (viewport) and after measuring (full page). */
 function gate(assessment: OutputAssessment, confirmLarge: boolean): void {
@@ -78,6 +74,7 @@ export async function runCapture(
   env: CaptureEnv,
   providedTab?: TargetTab,
 ): Promise<CaptureResult> {
+  const startedAt = performance.now();
   const checked = validateCaptureOptions(input);
   if (!checked.ok) throw new CaptureError("INVALID_INPUT", checked.message);
   const opts = checked.value;
@@ -94,18 +91,40 @@ export async function runCapture(
   // Validate the tab id at the trust boundary: it becomes the chrome.debugger target below.
   const tabId = tab?.id;
   if (typeof tabId !== "number" || !Number.isInteger(tabId) || tabId < 0) throw new CaptureError("NO_ACTIVE_TAB");
-  if (!isCapturableUrl(tab?.url)) throw new CaptureError("RESTRICTED_URL");
+  if (typeof tab?.zoom === "number" && Math.abs(tab.zoom - 1) > 0.001) {
+    env.log.warn(en.logs.zoomWarning(String(Math.round(tab.zoom * 100))));
+  }
+  const unsupported = unsupportedErrorCode(tab?.url);
+  if (unsupported) throw new CaptureError(unsupported);
 
   const watch = env.watchNavigation(tabId);
   const cleanup = new CleanupStack();
   cleanup.add("stop-watching-tab", async () => watch.dispose());
+
+  // A zoomed tab is normalised to 100% for the capture, then restored to the user's own zoom in
+  // cleanup — which runs on success, failure, timeout, cancel and navigation alike.
+  const originalZoom = tab?.zoom;
+  if (typeof originalZoom === "number" && Math.abs(originalZoom - 1) > 0.001) {
+    try {
+      await env.setZoom(tabId, 1);
+      env.log.info(en.logs.zoomNormalised(String(Math.round(originalZoom * 100))));
+      cleanup.add("restore-zoom", async () => {
+        await env.setZoom(tabId, originalZoom);
+        env.log.info(en.logs.zoomRestored(String(Math.round(originalZoom * 100))));
+      });
+      await sleep(timeouts.settle);
+    } catch {
+      // If zoom cannot be normalised, capture at the current zoom rather than failing outright;
+      // the popup warning already told the user that zoom is not part of the emulation.
+      env.log.warn(en.logs.zoomNotChanged);
+    }
+  }
   const ctx: Context = {
     jobId,
     opts,
     env,
     timeouts,
     tabId,
-    url: tab?.url,
     watch,
     cleanup,
   };
@@ -129,20 +148,22 @@ export async function runCapture(
     env.now(),
   );
   const mime = opts.format === "png" ? "image/png" : "image/jpeg";
-  // Annotate hands the picture to a full extension page instead of saving it here.
+  env.report(jobId, { step: en.steps.saving, progress: 5 });
+  if (!opts.annotate) {
+    await env.saveImage(jobId, captured.data, mime, filename, opts.saveAs);
+    env.log.success(en.logs.saved(filename, check.info.width, check.info.height));
+  }
+  // Annotate and Copy each open their own focused tab with an independent session slot, so enabling
+  // both works instead of one silently dropping the other. Annotate saves its own result in-page.
   if (opts.annotate) {
     await openImagePage(jobId, captured.data, mime, filename, "annotate");
     env.log.info(en.logs.annotateOpened);
-    return { filename, width: check.info.width, height: check.info.height };
   }
-
-  env.report(jobId, { step: en.steps.saving, progress: 5 });
-  await env.saveImage(jobId, captured.data, mime, filename, opts.saveAs);
-  env.log.success(en.logs.saved(filename, check.info.width, check.info.height));
   if (opts.copyToClipboard) {
     await openImagePage(jobId, captured.data, mime, filename, "copy");
     env.log.info(en.logs.copied);
   }
+  env.log.info(en.logs.finished(Math.round(performance.now() - startedAt)));
   return { filename, width: check.info.width, height: check.info.height };
 }
 
@@ -154,9 +175,8 @@ async function openImagePage(
   filename: string,
   page: "copy" | "annotate",
 ): Promise<void> {
-  await chrome.storage.session.set({
-    "spectra-pending-image": { jobId, base64, mime, filename },
-  });
+  if (mime !== "image/png" && mime !== "image/jpeg") throw new Error("Unsupported image type");
+  await writePendingImage({ jobId, base64, mime, filename }, page);
   await chrome.tabs.create({ url: chrome.runtime.getURL(`${page}.html`) });
 }
 

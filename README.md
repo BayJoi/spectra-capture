@@ -6,7 +6,7 @@
 
 **Screenshots at any viewport size, aspect ratio and pixel density — without DevTools or a high-resolution screen.**
 
-[![version](https://img.shields.io/badge/version-0.7.1-1d1a16?style=flat-square)](package.json)
+[![version](https://img.shields.io/badge/version-0.8.0-1d1a16?style=flat-square)](package.json)
 [![license](https://img.shields.io/badge/license-Apache--2.0-c2402b?style=flat-square)](LICENSE)
 [![build](https://img.shields.io/badge/build-bun%20run%20build-f7f2e6?style=flat-square)](scripts/build.ts)
 [![browsers](https://img.shields.io/badge/browsers-Chromium-23406b?style=flat-square)](docs/COMPATIBILITY.md)
@@ -37,18 +37,25 @@ Spectra Capture is a free, open-source Chromium extension that saves a picture o
 
 ## Features
 
-- **Any size** — phone (390 × 844) up to 8K (7680 × 4320), or type your own CSS-pixel dimensions. A **Monitor** preset detects your display's resolution on open and adds it as a selectable size at 1×; the existing density controls still apply.
+- **Any size** — phone (390 × 844) up to 8K (7680 × 4320), or type your own CSS-pixel dimensions. A **Monitor** preset detects your display's resolution on open; on a fresh install it is selected by default, and your later choices are always remembered. The existing density controls still apply.
 - **Aspect ratios** — lock a ratio while typing, or swap width and height in one click.
 - **Pixel density** — 1×, 1.5×, 2× or 3× output without a HiDPI display.
-- **Four ways to capture** — visible area, full page, a dragged area, or a single element (buttons, cards, images, sections) picked with a themed, animated on-page overlay that never ends up in the image.
-- **Settings tab** — a 3/5/10 s delay for hover states, dark-mode capture, hiding sticky elements, Save As, clipboard copy, a full annotation editor, a save-notification switch and a picker-timeout switch. Picker motion follows the main Motion switch.
-- **Tall pages** — very long pages are captured in slices and stitched locally.
+- **Four ways to capture** — visible area, full page, a dragged area, or a single element (buttons, cards, images, sections) picked with an animated on-page overlay that never ends up in the image.
+- **Hover states stay in the shot** — a CSS `:hover` menu or highlight present when an Area or Element pick starts is frozen for the capture, even after the pointer moves away to draw the box. Visible and Full page keep a hover that is present when capture starts. JavaScript-only menus may still need the delay.
+- **Settings tab** — a 3/5/10 s delay for hover states, hiding sticky elements, **Ask where to save** (on by default), clipboard copy, a full annotation editor, a save-notification switch and a picker-timeout switch. Picker motion follows the main Motion switch.
+- **Annotation editor** — ten drawing tools plus Select, split across **Tools** and **Effects** tabs, with a context-sensitive inspector: it shows the active tool's remembered options with tool-specific labels (Pen size, Blur radius, Block size, Highlight size, Font size), or the selected marks' properties when you select them. Painted sliders replace native number inputs, plus typography with a searchable font menu (bundled stack, common desktop families and installed fonts, each row carrying an in-face preview and hover-previewed on the selected text), selectable highlights and double-click text editing. Text has a fully adjustable drop shadow (presets, X/Y offset, blur, opacity, colour); Rect and Ellipse default to an **Overlay** mark style that mirrors the Area/Element picker — dimmed surround, vermilion frame with corner brackets and a hard ink shadow — and switch to **Normal** for a plain stroke, fill, dash and blend. A **PRESETS** row gives every drawing tool named Spectra looks — 40 of them, from Ink, Shu, Aizome, Spotlight, Inset dim, Card, Stamp, Blueprint and Marker to Sumi wash, Sketch, Frame, Tint box, Redact, Heading and Footnote (the eraser has none) — and the field under the chips saves the current style as your own named preset — stored locally, shared by every editor tab, deletable from its chip and applied in one undo step; Blur, Pixelate and Eraser expose strength; Pen, Line, Arrow, Rect, Ellipse, Highlight and Text can blend. One-shot tools select the finished mark and return to Select (switchable). Layers drag to reorder, use Alt+Up/Down, and every step is undoable; dim paints at its layer so marks above it stay bright, its colour is editable, and blur/pixelate/eraser sample the scene beneath them. Geometric shapes get a picker-style creation frame with live W×H; freehand gets no box. Wheel zoom at the pointer, middle-drag pan, Fit/zoom, live preview with cancel, 16 blend modes, and a custom colour picker (saturation/brightness field, hue strip, hex, 24 swatches, persisted recents, eyedropper). Undo/redo covers tool-option and style edits as well as marks; Esc or clicking away finishes text instead of discarding it.
+- **Tall pages** — very long pages are captured in slices and stitched locally. **Load lazy images by
+  scrolling** (Full page mode only) scrolls the page to trigger below-the-fold images and reveal
+  animations, waits briefly for in-flight images, then restores your original scroll position.
+- **Browser zoom aware** — if the tab is not at 100% zoom, the popup warns; the capture temporarily
+  normalises zoom to 100% and restores your original zoom (80% back to 80%) on success or failure.
+  The Reset zoom button changes it permanently if you want.
 - **Safe output** — impossible size/density combinations are disabled in the UI, size gates run before and after capture, and the returned PNG/JPEG header is checked against the expected dimensions.
+- **Precise page detection** — normal `http(s)` pages, localhost and LAN work. Browser pages, extension pages, extension stores and `file://` URLs are refused before capture with a specific explanation; local files get localhost-server instructions instead of a generic failure.
 - **Console** — every step and problem in plain words, with Copy and Clear.
-- **Remembered settings** — sizes, theme and motion preference stored locally.
-- **Custom UI** — square edges, hard shadows, bespoke buttons and checkboxes, and layered motion that respects reduced-motion settings.
+- **Remembered settings** — sizes and motion preference stored locally.
+- **Custom UI** — square edges, hard shadows, bespoke buttons and checkboxes. Every control shares the same press-and-sink click feedback (replayed on every click), sheens stay visible on ink-toned and cream surfaces, and the deliberately unhurried motion respects reduced-motion settings.
 - **Inter everywhere** — one bundled variable font with a full cross-platform system fallback.
-- **Theme-aware artwork** — dark logo variants and highlights that adapt to light/dark mode.
 - **Audited and local** — source-first security audit, no network calls, no remote code, no all-sites permission.
 
 ## Screenshots
@@ -59,9 +66,13 @@ Captured from the real built extension.
 | :--: | :--: | :--: |
 | ![Size page](docs/screenshots/popup-size.png) | ![Output page](docs/screenshots/popup-output.png) | ![Console page](docs/screenshots/popup-console.png) |
 
-| Dark theme | Guide hero | Guide sections |
-| :--: | :--: | :--: |
-| ![Dark popup](docs/screenshots/popup-dark.png) | ![Guide hero](docs/screenshots/guide-hero.png) | ![Guide sections](docs/screenshots/guide-sections.png) |
+| Guide hero | Guide sections |
+| :--: | :--: |
+| ![Guide hero](docs/screenshots/guide-hero.png) | ![Guide sections](docs/screenshots/guide-sections.png) |
+
+| Annotation editor | Editor tools |
+| :--: | :--: |
+| ![Annotation editor](docs/screenshots/annotate-editor.png) | ![Editor tools](docs/screenshots/annotate-tools.png) |
 
 Details:
 
@@ -121,14 +132,14 @@ You do **not** need Bun if you take the ready-made zip.
 
 ### Option A — download the built extension
 
-1. **[Download the latest release](https://github.com/BayJoi/spectra-capture/releases/latest)** — that link always opens the newest version. Download the zip attached there (the user build — already built and validated). You never need to look up a version number.
+1. **Download the latest release** from the project's GitHub Releases page. Download the zip attached there (the user build — already built and validated). You never need to look up a version number.
 2. Unzip it. You get a single folder named `dist/`.
 3. Load it in your browser as described in [Installing](#installing).
 
 ### Option B — build from source (still no dev dependencies)
 
 ```sh
-git clone https://github.com/BayJoi/spectra-capture.git spectra-capture
+git clone <repository URL> spectra-capture
 cd spectra-capture
 bun run build:user
 ```
@@ -140,7 +151,7 @@ Useful user commands:
 | Command | What it does |
 | --- | --- |
 | `bun run build:user` | **Default.** Builds and validates `dist/`, no dependencies required |
-| `bun run build` | Same build step (alias) |
+| `bun run build` | Same build step, without the second standalone validation pass |
 | `bun scripts/validate.ts` | Re-validates an existing `dist/` |
 
 ## Developer build (with Playwright)
@@ -158,11 +169,14 @@ Individual developer commands:
 | --- | --- |
 | `bun install` | Installs dev dependencies (including Playwright) |
 | `bun run check` | Typecheck + unit tests + build |
+| `bun run verify` | Typecheck, unit tests, validated build and the core Playwright suites |
 | `bun test` | Unit tests only |
 | `bun run e2e:pw` | Real-browser message-flow check |
 | `bun run e2e:pw:popup` | Popup UI, tabs, ARIA and live regions |
-| `bun run e2e:pw:guide` | Guide page, images, reveal and theme |
+| `bun run e2e:pw:guide` | Guide page, images and reveal |
 | `bun run e2e:pw:picker` | Picker cleanup, motion and selection regression checks |
+| `bun run e2e:pw:hover` | CSS hover preservation for Area/Element, Visible and Full page |
+| `bun run e2e:pw:annotate` | Annotation tools, one-shot, shadow, highlights, layers, zoom, save/download and IndexedDB handoff |
 | `bun run screenshots:pw` | Regenerates every screenshot (and copies them into `dist/`) |
 
 ### Playwright — do you need it?
@@ -277,8 +291,10 @@ spectra-capture/
 ```
 
 The root also contains the manifest-independent project files (README, INSTALL, LICENSE, NOTICE,
-CHANGELOG, package.json and bun.lock). The Inter font licence lives in `licenses/` alongside the
-third-party licences; the build copies both licence texts into `dist/`.
+CHANGELOG, package.json and bun.lock). CHANGELOG and the release-zip notes are local-only and
+git-ignored.
+The Inter font licence lives in `licenses/` alongside the third-party licences; the build copies
+both licence texts into `dist/`.
 
 ## Documentation
 
@@ -298,14 +314,20 @@ third-party licences; the build copies both licence texts into `dist/`.
 
 - **The debugger banner is unavoidable** and appears on every capture.
 - **`debugger` is a powerful permission.** Install only from a source you trust.
-- **Pixel limits are provisional.** 100 MP total, confirmation above 40 MP. Very tall pages are tiled locally; the 16,384 px single-shot compositor cap is worked around, but extremely large outputs still need memory.
+- **Pixel limits are provisional.** 100 MP total, confirmation above 40 MP. Very tall PNG pages are tiled locally; the 16,384 px single-shot compositor cap is worked around for PNG output, but extremely tall JPEG pages are still refused by the per-side cap and very large outputs need memory.
+- **No local files or extension pages.** `file://` and `chrome-extension://` pages are refused with an
+  explicit error before capture starts — the popup never quietly captures a different tab. Serve
+  local HTML from `http://localhost` instead. This keeps the extension free of host permissions and
+  file-system access.
+- **Browser zoom is not part of the image.** A zoomed tab produces a capture at the chosen size and
+  density. Zoom is normalised to 100% only for the duration of the capture and restored afterwards.
 - **No touch/mobile emulation.** The page is rendered with `mobile: false`.
-- **Element detection is heuristic.** Buttons and landmarks come from the browser's accessibility tree; "cards" are matched by size, style and DOM structure, so results vary by site.
+- **Element detection is heuristic.** The picker prefers semantic tags (links, buttons, images, media, tables, articles, sections, figures, list items, forms) and otherwise accepts reasonably sized blocks with a background, shadow or rounded corners. Results vary by site.
 - **Clipboard and annotation open a tab.** They need a focused extension page; browsers do not let a service worker or offscreen document write images to the clipboard reliably.
 
 ## Licence and attribution
 
-Copyright 2026 BayJoi. Licensed under the [Apache License 2.0](LICENSE). The project was previously MIT; 0.6.0 relicenses the original work under Apache 2.0.
+Copyright 2026 the Spectra Capture authors. Licensed under the [Apache License 2.0](LICENSE). The project was previously MIT; 0.6.0 relicenses the original work under Apache 2.0.
 
 - [NOTICE](NOTICE) — required Apache 2.0 attribution.
 - [licenses/THIRD_PARTY_LICENSES.txt](licenses/THIRD_PARTY_LICENSES.txt) — all dependencies, the Inter font (SIL OFL 1.1), and inspirations. No code was copied from React Bits (MIT + Commons Clause) or any other motion library; the motion layer is original plain CSS/TypeScript.

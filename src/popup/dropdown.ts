@@ -9,6 +9,8 @@
  * Scrolling the list never closes it. Scrolling the page moves the list so it stays by its button.
  */
 
+import { hydrateButton } from "../ui/button";
+
 interface Entry {
   el: HTMLElement;
   option: HTMLOptionElement;
@@ -40,6 +42,9 @@ export class Dropdown {
     select.tabIndex = -1;
     select.setAttribute("aria-hidden", "true");
     select.after(this.button);
+    // Hydrate at creation: wait for the popup's one-shot hydrateButtons() call is fragile and left
+    // late/cloned buttons with a plate but no press listeners.
+    hydrateButton(this.button);
 
     this.button.addEventListener("click", () => (this.panel ? this.close(true) : this.open()));
     this.button.addEventListener("keydown", (event) => {

@@ -35,6 +35,10 @@ describe("image header parsing", () => {
   test("base64 path reads a valid PNG header", () => {
     expect(readImageInfoFromBase64(pngHeaderBase64(640, 480))).toMatchObject({ width: 640, height: 480 });
   });
+
+  test("a data-URL prefix is rejected — all capture paths must return raw base64", () => {
+    expect(readImageInfoFromBase64(`data:image/png;base64,${pngHeaderBase64(640, 480)}`)).toBeNull();
+  });
 });
 
 describe("checkDimensions", () => {

@@ -43,6 +43,7 @@ export function cancelCountUp(el: HTMLElement): void {
 /** Counts a number up to its value. */
 export function countUp(el: HTMLElement, to: number, suffix = "", ms = 420): void {
   cancelAnimationFrame(frames.get(el) ?? 0);
+  frames.delete(el);
   const label = (v: number): string => `${v.toFixed(1)}${suffix}`;
   if (!motionOn()) {
     el.textContent = label(to);
@@ -96,12 +97,4 @@ export function attachRipples(root: Document): void {
     host.append(ripple);
     ripple.addEventListener("animationend", () => ripple.remove(), { once: true });
   });
-}
-
-/**
- * Applies a theme change directly. Document snapshots and colour fades both caused visible flicker,
- * so colours switch immediately and only the switch thumb slides.
- */
-export function switchTheme(apply: () => void): void {
-  apply();
 }

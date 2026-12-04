@@ -1,11 +1,12 @@
 node_modules/
 dist/
-bun.lock
+.freebuff/
+.cloud-attachments/
 coverage/
 *.log
 .DS_Store
 .e2e-popup-profile/
-.e2e-extension-profile/
+.e2e-dropdown-profile/
 playwright-report/
 test-results/
 *.zip

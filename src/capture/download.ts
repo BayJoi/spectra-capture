@@ -31,7 +31,10 @@ const send = <T extends OffscreenResponse>(message: OffscreenRequest): Promise<T
 /** Resolves when the download completes. Also checks the current state, in case it already finished. */
 export function waitForDownload(id: number): Promise<void> {
   return new Promise<void>((resolve, reject) => {
+    let settled = false;
     const finish = (error?: CaptureError): void => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       chrome.downloads.onChanged.removeListener(listener);
       if (error) reject(error);

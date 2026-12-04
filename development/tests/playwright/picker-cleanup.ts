@@ -8,7 +8,7 @@ import { CLEAN_ARTIFACTS_EXPRESSION } from "../../../src/capture/effects";
 
 /**
  * Regression guard for "text selection stops working after a capture until refresh", plus the
- * themed/animated overlay behaviour. The picker installs capture-phase window listeners whose
+ * animated overlay behaviour. The picker installs capture-phase window listeners whose
  * pointerdown calls preventDefault(); they must all be released on success and on timeout.
  */
 async function main(): Promise<void> {
@@ -32,7 +32,7 @@ async function main(): Promise<void> {
     const finish = (): Promise<{ x: number; y: number; width: number; height: number } | null> =>
       page.evaluate(async () => (await (window as unknown as Record<string, unknown>).__pick) as never);
 
-    // --- Area overlay styling: hard shadow, theme palette, corner brackets + opacity pulses. ---
+    // --- Area overlay styling: hard shadow, corner brackets + opacity pulses. ---
     await start(REGION_OVERLAY_EXPRESSION);
     const styled = await page.evaluate(() => {
       const box = document.querySelector("[data-spectra-picker] > div") as HTMLElement;
@@ -55,8 +55,8 @@ async function main(): Promise<void> {
       };
     });
     assert(styled.shadow.includes("4px 4px 0"), `area box needs a hard drop shadow, got ${styled.shadow}`);
-    assert(styled.shadow.includes("46, 33, 24"), `light-theme shadow should use the ink line, got ${styled.shadow}`);
-    assert(styled.border.includes("194, 64, 43"), `light-theme border should use vermilion, got ${styled.border}`);
+    assert(styled.shadow.includes("46, 33, 24"), `shadow should use the ink line, got ${styled.shadow}`);
+    assert(styled.border.includes("194, 64, 43"), `border should use vermilion, got ${styled.border}`);
     assert(styled.ticks === 4, `expected four corner ticks, got ${styled.ticks}`);
     assert(styled.looping === 2, `expected exactly two looping animations (pulse + runner), got ${styled.looping}`);
     assert(styled.pulse === 1, "all four brackets should share one smooth pulse animation");
@@ -98,8 +98,8 @@ async function main(): Promise<void> {
     assert(selected.length > 0, "text could not be selected after an area pick without refreshing");
     await page.evaluate(() => window.getSelection()?.removeAllRanges());
 
-    // --- Motion off: no animations, but the hard shadow and theme styling remain. ---
-    await start(regionOverlayExpression({ theme: "dark", motion: false }));
+    // --- Motion off: no animations, but the hard shadow and styling remain. ---
+    await start(regionOverlayExpression({ motion: false }));
     const quiet = await page.evaluate(() => {
       const box = document.querySelector("[data-spectra-picker] > div") as HTMLElement;
       const animations = Array.from(document.querySelectorAll("[data-spectra-picker] *"))
@@ -113,8 +113,8 @@ async function main(): Promise<void> {
     assert(quiet.animations === 0, `motion off should remove all overlay animations, got ${quiet.animations}`);
     assert(quiet.runner === "none", "the perimeter runner should be hidden with motion off");
     assert(quiet.transition === "", `motion off should remove the box transition, got ${quiet.transition}`);
-    assert(quiet.shadow.includes("4px 4px 0") && quiet.shadow.includes("236, 228, 210"),
-      `dark-theme shadow should still be a hard light-ink shadow, got ${quiet.shadow}`);
+    assert(quiet.shadow.includes("4px 4px 0") && quiet.shadow.includes("46, 33, 24"),
+      `shadow should use the ink line, got ${quiet.shadow}`);
     await page.keyboard.press("Escape");
     await finish();
 
@@ -173,7 +173,7 @@ async function main(): Promise<void> {
     assert((await defaultPrevented()) === false, "clearPickerArtifacts left the picker's listener attached");
     assert((await page.$("[data-spectra-picker]")) === null, "clearPickerArtifacts left the overlay in the page");
 
-    console.log("PASS picker: themed hard shadows, motion on/off, element morph, and no leaked listeners");
+    console.log("PASS picker: hard shadows, motion on/off, element morph, and no leaked listeners");
   } finally {
     await cleanup();
   }

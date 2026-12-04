@@ -1,5 +1,5 @@
 Spectra Capture
-Copyright 2026 BayJoi
+Copyright 2026 the Spectra Capture authors
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this project except in compliance with the License.
@@ -15,7 +15,7 @@ limitations under the License.
 
 This project was previously distributed under the MIT License. Version 0.6.0
 relicenses the original work under Apache 2.0. All third-party components keep
-their own licences, listed in THIRD_PARTY_LICENSES.txt. The full text of each
+their own licences, listed in licenses/THIRD_PARTY_LICENSES.txt. The full text of each
 applicable third-party licence is included in the directories where those
 components are distributed.
 

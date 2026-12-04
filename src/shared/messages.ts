@@ -5,6 +5,8 @@ import type { ErrorCode } from "./errors";
 export interface TargetTab {
   id: number;
   url?: string;
+  /** Current browser tab zoom factor (1 = 100%), used only for a user-facing warning. */
+  zoom?: number;
 }
 
 export interface StartRequest {

@@ -1,24 +1,39 @@
-/* Motion layer: transform / opacity / custom properties only. Loaded after the page styles. */
-:root { --ease-spring: cubic-bezier(.2, .9, .25, 1.25); }
+/* Motion layer: transform / opacity / custom properties only. Loaded after the page styles.
+   Durations come from the single scale in tokens.css; nothing here animates layout or paint. */
 
 /* Buttons use the hard-shadow hover states in their own stylesheets. No magnetic transform here:
    fractional-pixel pointer tracking blurred labels on hover and fought those shadow states. */
 
-/* A light sweep across primary actions. Hosts must clip it or the highlight escapes. */
-.primary, .cta, #save-size { overflow: hidden; }
-.primary::after, .cta::after, #save-size::after {
-  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 2;
-  background: linear-gradient(105deg, transparent 34%, var(--shimmer) 50%, transparent 66%);
-  transform: translateX(-120%); transition: transform .75s var(--ease);
+/* Sheen. Ink-surface buttons get a narrow white band; cream-surface buttons get a vermilion ink
+   band, because white-on-cream was invisible. Animate the transform of an oversized pseudo, never
+   background-position (that repaints). Hosts clip the band so it cannot drift across the page. */
+.primary, .cta, #save-size, .help-link, .swap, .ghost, .btn-row button, .dd-button, .select-ctl { overflow: hidden; }
+.primary::after, .cta::after {
+  content: ""; position: absolute; inset: 0; z-index: 2; pointer-events: none;
+  background: linear-gradient(105deg, transparent 36%, var(--shimmer) 50%, transparent 64%);
+  transform: translateX(-120%); transition: transform var(--t-sheen) var(--ease);
 }
-.primary:hover::after, .cta:hover::after, #save-size:hover::after { transform: translateX(120%); }
+.primary:hover::after, .cta:hover::after { transform: translateX(120%); }
+.dd-button::before {
+  content: ""; position: absolute; inset: 0; z-index: 2; pointer-events: none;
+  background: linear-gradient(105deg, transparent 36%, var(--shimmer-ink) 50%, transparent 64%);
+  transform: translateX(-120%); transition: transform var(--t-sheen) var(--ease);
+}
+.dd-button:hover:not(:disabled)::before { transform: translateX(120%); }
+#save-size::after, .help-link::after, .swap::after, .ghost::after, .btn-row button::after, .select-ctl::after {
+  content: ""; position: absolute; inset: 0; z-index: 2; pointer-events: none;
+  background: linear-gradient(105deg, transparent 34%, var(--shimmer-ink) 50%, transparent 66%);
+  transform: translateX(-120%); transition: transform var(--t-sheen) var(--ease);
+}
+#save-size:hover::after, .help-link:hover::after, .swap:hover::after,
+.ghost:hover::after, .btn-row button:hover::after, .select-ctl:hover::after { transform: translateX(120%); }
 
 /* Spotlight on framed cards. */
 [data-spotlight] { position: relative; overflow: hidden; }
 [data-spotlight]::before {
   content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none; opacity: 0;
   background: radial-gradient(260px circle at var(--mx, 50%) var(--my, 50%), color-mix(in srgb, var(--accent) 8%, transparent), transparent 68%);
-  transition: opacity .35s ease;
+  transition: opacity .5s var(--ease);
 }
 [data-spotlight]:hover::before { opacity: 1; }
 [data-spotlight] > * { position: relative; z-index: 1; }
@@ -26,15 +41,25 @@
 /* Dealt-in reveal for the guide. */
 [data-reveal] {
   opacity: 0; transform: translateY(12px);
-  transition: opacity .38s var(--ease), transform .38s var(--ease);
-  transition-delay: calc(var(--i, 0) * 35ms);
+  transition: opacity .55s var(--ease), transform .55s var(--ease);
+  transition-delay: calc(var(--i, 0) * 45ms);
 }
 [data-reveal].is-in { opacity: 1; transform: none; }
 
+/* Popup pages deal their groups in when a tab opens — six items max, 45 ms apart. */
+.page.is-active > * { animation: deal-in .55s var(--ease) both; }
+.page.is-active > :nth-child(1) { animation-delay: 0ms; }
+.page.is-active > :nth-child(2) { animation-delay: 45ms; }
+.page.is-active > :nth-child(3) { animation-delay: 90ms; }
+.page.is-active > :nth-child(4) { animation-delay: 135ms; }
+.page.is-active > :nth-child(5) { animation-delay: 180ms; }
+.page.is-active > :nth-child(n+6) { animation-delay: 225ms; }
+@keyframes deal-in { from { opacity: 0; transform: translateY(6px); } }
+
 /* Hero entrance, dealt once on load. */
 [data-enter] > * {
-  animation: enter-up .75s var(--ease) both;
-  animation-delay: calc(var(--i, 0) * 95ms);
+  animation: enter-up 1s var(--ease) both;
+  animation-delay: calc(var(--i, 0) * 120ms);
 }
 @keyframes enter-up { from { opacity: 0; transform: translateY(22px); } }
 
@@ -42,46 +67,49 @@
 .progress span[data-on="true"] { position: relative; overflow: hidden; }
 .progress span[data-on="true"]::after {
   content: ""; position: absolute; inset: 0;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .5), transparent);
-  transform: translateX(-100%); animation: cell-shine 1.9s ease-in-out infinite;
+  background: linear-gradient(90deg, transparent, var(--glare), transparent);
+  transform: translateX(-100%); animation: cell-shine 2.8s ease-in-out infinite;
 }
 @keyframes cell-shine { 60%, 100% { transform: translateX(100%); } }
 
 /* Viewfinder: breathing corners and a slow scan line. */
-.viewfinder .c { animation: corner-breathe 3.4s ease-in-out infinite; }
+.viewfinder .c { animation: corner-breathe 5s ease-in-out infinite; }
 .viewfinder::after {
   content: ""; position: absolute; left: 8px; right: 8px; top: 8px; height: 1px; pointer-events: none;
   background: linear-gradient(90deg, transparent, var(--accent), transparent);
-  opacity: .45; animation: scan 4.6s linear infinite;
+  opacity: .45; animation: scan 7s var(--ease) infinite;
 }
 @keyframes corner-breathe { 50% { opacity: .45; } }
 @keyframes scan { from { transform: translateY(0); } to { transform: translateY(84px); } }
 
-/* The active seal stamps in. */
-.tab[aria-selected="true"] .seal { animation: seal-pop .45s var(--ease-spring); }
-@keyframes seal-pop { 0% { transform: scale(.6) rotate(-8deg); } 60% { transform: scale(1.12) rotate(3deg); } }
+/* The active seal settles in — gentle scale only, no rotation bounce. */
+.tab[aria-selected="true"] .seal { animation: seal-pop .58s var(--ease-spring); }
+@keyframes seal-pop {
+  0% { transform: scale(.94); opacity: .5; }
+  60% { transform: scale(1.02); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
 
-/* A soft focus pulse on text fields. */
-input[type="text"]:focus-visible { animation: focus-pulse 1.7s ease-in-out infinite alternate; }
-@keyframes focus-pulse { to { box-shadow: inset 0 0 0 1px var(--indigo), 0 0 0 4px color-mix(in srgb, var(--indigo) 14%, transparent); } }
+/* Text-field focus is a static border change in the page styles. Animating box-shadow forced a
+   repaint every frame, so the earlier focus-pulse loop was removed. */
 
 /* Guide: TOC, reading bar, mascot parallax and back-to-top nudge. */
 html { scroll-behavior: smooth; scroll-padding-top: 84px; }
-.toc a[aria-current="true"] { animation: toc-in .42s var(--ease-spring); }
+.toc a[aria-current="true"] { animation: toc-in .6s var(--ease-spring); }
 @keyframes toc-in { from { transform: translateX(-6px); opacity: .4; } }
 .reading-bar { overflow: hidden; }
 .reading-bar::after {
   content: ""; position: absolute; inset: 0;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .55), transparent);
-  transform: translateX(-100%); animation: bar-shine 2.6s linear infinite;
+  background: linear-gradient(90deg, transparent, var(--glare), transparent);
+  transform: translateX(-100%); animation: bar-shine 3.8s var(--ease) infinite;
 }
 @keyframes bar-shine { 70%, 100% { transform: translateX(100%); } }
-.hero-logo { animation: float-parallax 6s ease-in-out infinite alternate; }
+.hero-logo { animation: float-parallax 8.5s ease-in-out infinite alternate; }
 @keyframes float-parallax {
   from { transform: translateY(calc(var(--parallax, 0px) - 5px)); }
   to { transform: translateY(calc(var(--parallax, 0px) + 5px)); }
 }
-.foot a:hover { display: inline-block; animation: nudge .55s ease-in-out infinite alternate; }
+.foot a:hover { display: inline-block; animation: nudge .9s ease-in-out infinite alternate; }
 @keyframes nudge { to { transform: translateX(4px); } }
 
 /* Framed guide sections. */
@@ -91,16 +119,16 @@ html { scroll-behavior: smooth; scroll-padding-top: 84px; }
   box-shadow: 5px 5px 0 var(--line);
 }
 .guide::before {
-  content: ""; position: absolute; top: -2px; left: 24px; right: 24px; height: 4px; background: var(--accent);
+  content: ""; position: absolute; top: 0; left: 24px; right: 24px; height: 4px; background: var(--accent);
 }
 .guide h2 { margin-bottom: var(--s4); }
-.guide[data-reveal].is-in .seal { animation: seal-pop .5s var(--ease-spring) .12s both; }
-.guide .steps li::before { transition: transform .25s var(--ease-spring), background-color .2s ease; }
+.guide[data-reveal].is-in .seal { animation: seal-pop .68s var(--ease-spring) .18s both; }
+.guide .steps li::before { transition: transform .38s var(--ease-spring), background-color .3s var(--ease); }
 .guide .steps li:hover::before { transform: translateX(3px); }
-.toc a { background-image: linear-gradient(var(--accent), var(--accent)); background-size: 0 2px; background-repeat: no-repeat; background-position: 0 100%; transition: background-size .3s var(--ease), color .2s ease, padding .3s var(--ease); }
+.toc a { background-image: linear-gradient(var(--accent), var(--accent)); background-size: 0 2px; background-repeat: no-repeat; background-position: 0 100%; transition: background-size .45s var(--ease), color .3s ease, padding .3s var(--ease); }
 .toc a:hover { background-size: 100% 2px; }
-.note { animation: note-in .6s var(--ease) both; }
+.note { animation: note-in .85s var(--ease) both; }
 @keyframes note-in { from { opacity: 0; transform: translateX(-8px); } }
 
-[data-motion="off"] html, :root[data-motion="off"] html { scroll-behavior: auto; }
+:root[data-motion="off"] { scroll-behavior: auto; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }

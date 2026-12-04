@@ -8,6 +8,7 @@
  * Without CHROME_PATH the test is skipped (exit code 0).
  */
 import { mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCapture, type CaptureEnv } from "../../../src/capture/capture-controller";
 import { readImageInfo } from "../../../src/capture/image-validation";
@@ -24,7 +25,7 @@ if (!binary) {
 }
 
 const FIXTURES = join(import.meta.dir, "../fixtures");
-const OUT = join(process.env.TMPDIR ?? "/tmp", "spectra-e2e");
+const OUT = join(process.env.TMPDIR ?? process.env.TEMP ?? tmpdir(), "spectra-e2e");
 await rm(OUT, { recursive: true, force: true });
 await mkdir(OUT, { recursive: true });
 
@@ -70,10 +71,10 @@ const rows: Row[] = [];
 
 function options(over: Partial<CaptureOptions>): CaptureOptions {
   return {
-    theme: "light", overlayMotion: true, pickTimeout: false,
+    overlayMotion: true, pickTimeout: false,
     width: 1440, height: 900, dpr: 1, mode: "viewport", format: "png",
     quality: 92, warmUp: false, confirmLarge: false,
-    delay: 0, darkMode: false, hideFixed: false, saveAs: false,
+    delay: 0, hideFixed: false, saveAs: false,
     copyToClipboard: false, annotate: false, ...over,
   };
 }
@@ -92,6 +93,7 @@ async function runCase(
     async getActiveTab() {
       return { id: 1, url: tabUrl ?? `${base}/${page}` };
     },
+    setZoom: async () => undefined, // never touch real tab zoom in tests
     watchNavigation: () => ({ aborted: () => false, dispose: () => undefined }),
     async saveImage(_jobId, base64, _mime, filename) {
       const bytes = decodeBase64(base64);
@@ -143,11 +145,15 @@ await runCase("8K UHD 7680 × 4320 at 1×", "normal-page.html", { width: 7680, h
 // --- Full page ---
 await runCase("Full page, long page 1440 × 900 at 1× = 1440 × 12000", "long-page.html", { width: 1440, height: 900, mode: "fullpage" }, { w: 1440, h: 12000 });
 await runCase("Full page, fixed and sticky elements", "fixed-elements.html", { width: 1440, height: 900, mode: "fullpage" }, { w: 1440, minH: 900 });
-await runCase("Full page with 'Scroll once' on lazy images", "lazy-images.html", { width: 1440, height: 900, mode: "fullpage", warmUp: true }, { w: 1440, minH: 2000 });
+await runCase("Full page with 'Load lazy images by scrolling'", "lazy-images.html", { width: 1440, height: 900, mode: "fullpage", warmUp: true }, { w: 1440, minH: 2000 });
 
 // --- Limits and refusals ---
 await runCase("6K at 3× is refused before the browser is touched", "normal-page.html", { width: 6144, height: 3456, dpr: 3 }, { code: "TOO_LARGE" });
-await runCase("Full page at 2× of 12000 px = 24000 px tall is refused", "long-page.html", { width: 1440, height: 900, dpr: 2, mode: "fullpage" }, { code: "TOO_LARGE" });
+// With local tiling available (as in the extension's service worker) this is stitched instead.
+// This raw-CDP harness runs in Bun, where OffscreenCanvas is absent, so the single-shot cap applies.
+if (typeof OffscreenCanvas === "undefined") {
+  await runCase("Full page at 2× of 12000 px exceeds the single-shot cap without tiling", "long-page.html", { width: 1440, height: 900, dpr: 2, mode: "fullpage" }, { code: "TOO_LARGE" });
+}
 await runCase("Browser pages (chrome://) are refused", "normal-page.html", { width: 1440, height: 900 }, { code: "RESTRICTED_URL" }, "chrome://settings/");
 
 // --- Aspect ratio: does the page lay itself out again for the new shape? ---

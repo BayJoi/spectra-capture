@@ -6,14 +6,14 @@ import type { TabWatch } from "./chrome-transport";
 import type { CleanupStack } from "./cleanup";
 import { DebuggerSession } from "./debugger-session";
 import type { CaptureEnv, Timeouts } from "./capture-controller";
-import { assessOutput } from "../validation/dimensions";
+import { assessOutput, LIMITS } from "../validation/dimensions";
 import { getContentSize, waitForReady, warmUpLazyContent } from "./page-metrics";
 import { captureFullPage, captureRegion, captureViewport } from "./screenshot-capture";
 import { applyViewport, clearViewport } from "./viewport-emulation";
 import { pickRegion } from "./region-picker";
-import { applyDarkMode, applyHideFixed, clearPickerArtifacts, runCountdown } from "./effects";
+import { applyHideFixed, clearPickerArtifacts, runCountdown } from "./effects";
+import { applyPreservedHover, clearPreservedHover, clearStaleHoverMarks, markCurrentHover } from "./hover-state";
 import { captureTiledFullPage } from "./tiled-capture";
-import { LIMITS } from "../validation/dimensions";
 
 /** The image bytes plus the size we expected before the image arrived. */
 export interface Captured {
@@ -29,7 +29,6 @@ export interface Context {
   env: CaptureEnv;
   timeouts: Timeouts;
   tabId: number;
-  url?: string;
   watch: TabWatch;
   cleanup: CleanupStack;
   /** Set by the Chromium backend when the browser detaches the debugger mid-capture. */
@@ -57,6 +56,23 @@ export class ChromiumBackend implements CaptureBackend {
 
   constructor(private readonly transport: CaptureEnv["transport"]) {}
 
+  /**
+   * Freezes the hover chain under the pointer for Visible/Full page, where there is no picker to
+   * record it earlier. The pointer is normally still on the page during a countdown, so a menu the
+   * user opened for the shot stays open through emulation and capture.
+   */
+  private async freezeCurrentHover(ctx: Context, cdp: DebuggerSession): Promise<void> {
+    const marked = await markCurrentHover(cdp);
+    if (marked === 0) return;
+    ctx.cleanup.add("clear-hover", () => clearPreservedHover(cdp));
+    const forced = await applyPreservedHover(cdp);
+    if (forced > 0) {
+      ctx.env.log.info(en.logs.hoverPreserved(forced));
+      // Let hover transitions and any hover-opened menu settle before the pixels are read.
+      await sleep(120);
+    }
+  }
+
   async captureInPage(ctx: Context): Promise<Captured> {
     const { jobId, opts, env, timeouts, watch } = ctx;
     const cdp = new DebuggerSession(this.transport, ctx.tabId, timeouts.command);
@@ -66,6 +82,8 @@ export class ChromiumBackend implements CaptureBackend {
     // Clear any overlay left behind by an interrupted pick before doing anything else, so a stale
     // highlight can never be baked into this capture or keep suppressing page input.
     await clearPickerArtifacts(cdp);
+    // Drop markers left by an interrupted pick so they cannot leak into this capture.
+    await clearStaleHoverMarks(cdp);
     env.log.info(en.logs.attached);
     ctx.cleanup.add("clear-tab-record", async () => env.report(jobId, { tabId: undefined }));
     ctx.cleanup.add("detach-debugger", () => cdp.detach());
@@ -83,20 +101,16 @@ export class ChromiumBackend implements CaptureBackend {
     await waitForReady(cdp, () => watch.aborted(), timeouts.ready);
     await sleep(timeouts.settle);
 
-    if (opts.warmUp) {
+    // Lazy loading only matters when the image includes below-the-fold content. A viewport capture
+    // never does, so the option is deliberately ignored in Visible/Area/Element modes.
+    if (opts.warmUp && opts.mode === "fullpage") {
       stage(ctx, en.steps.lazy, 3);
-      const warm = await withTimeout(warmUpLazyContent(cdp), timeouts.capture, en.labels.lazyScroll);
-      env.log.info(en.logs.scrolled(warm.steps));
+      const warm = await withTimeout(warmUpLazyContent(cdp, timeouts.capture), timeouts.capture, en.labels.lazyScroll);
+      env.log.info(en.logs.scrolled(warm.steps, warm.stable));
       await sleep(timeouts.settle);
     }
 
     // Optional page effects. Each registers its own undo step so the page is left untouched.
-    if (opts.darkMode) {
-      stage(ctx, en.steps.effects, 3);
-      const undo = await applyDarkMode(cdp);
-      ctx.cleanup.add("restore-dark-mode", undo);
-      env.log.info(en.logs.darkApplied);
-    }
     if (opts.hideFixed) {
       stage(ctx, en.steps.effects, 3);
       const undo = await applyHideFixed(cdp);
@@ -104,7 +118,7 @@ export class ChromiumBackend implements CaptureBackend {
       env.log.info(en.logs.fixedHidden);
     }
     if (opts.delay > 0) {
-      stage(ctx, en.steps.countdown ?? en.steps.waiting, 3);
+      stage(ctx, en.steps.countdown, 3);
       env.log.info(en.logs.countdown(opts.delay));
       await withTimeout(runCountdown(cdp, opts.delay), (opts.delay + 5) * 1000, en.labels.pageLoad);
     }
@@ -113,14 +127,13 @@ export class ChromiumBackend implements CaptureBackend {
       const kind = opts.mode;
       stage(ctx, kind === "region" ? en.steps.selecting : en.steps.selectingElement, 3);
       ctx.cleanup.add("clear-picker", () => clearPickerArtifacts(cdp));
+      // The picker marks the hover chain; remove it after the image (or after a cancel/timeout).
+      ctx.cleanup.add("clear-hover", () => clearPreservedHover(cdp));
       // With the Settings toggle off the pick waits for the user. The large ceiling is only a
       // safety net for CDP (24 h, well under setTimeout's 32-bit limit), not a user-facing timeout.
       const pickMs = opts.pickTimeout ? 60_000 : 86_400_000;
       const region = await withTimeout(
-        pickRegion(cdp, kind, {
-          theme: opts.theme,
-          motion: opts.overlayMotion,
-        }, pickMs),
+        pickRegion(cdp, kind, { motion: opts.overlayMotion }, pickMs),
         pickMs + 5_000,
         en.labels.browserStep,
       );
@@ -146,11 +159,12 @@ export class ChromiumBackend implements CaptureBackend {
       env.log.info(en.logs.freshCapture);
       await applyViewport(cdp, opts.width, opts.height, opts.dpr);
       ctx.cleanup.add("clear-viewport-fresh", () => clearViewport(cdp).catch(() => undefined));
-      if (opts.darkMode) {
-        const undo = await applyDarkMode(cdp);
-        ctx.cleanup.add("restore-dark-mode-fresh", undo);
-      }
+      // Runs before clear-viewport-fresh (cleanup is LIFO): removing a forced hover after the
+      // emulation override is restored can leave Chromium's cached hover styles behind.
+      ctx.cleanup.add("clear-hover-fresh", () => clearPreservedHover(cdp));
       await waitForReady(cdp, () => watch.aborted(), timeouts.ready);
+      const hovered = await applyPreservedHover(cdp);
+      if (hovered > 0) env.log.info(en.logs.hoverPreserved(hovered));
       await sleep(timeouts.settle);
       const data = await withTimeout(
         captureRegion(cdp, region, opts.format, opts.quality),
@@ -160,8 +174,11 @@ export class ChromiumBackend implements CaptureBackend {
       return { data, expectW: assessment.outW, expectH: assessment.outH };
     }
 
+    if (opts.mode === "fullpage") await this.freezeCurrentHover(ctx, cdp);
+
     if (opts.mode === "viewport") {
       stage(ctx, en.steps.capturing, 4);
+      await this.freezeCurrentHover(ctx, cdp);
       const data = await withTimeout(captureViewport(cdp, opts.format, opts.quality), timeouts.capture, en.labels.capture);
       return { data, expectW: Math.round(opts.width * opts.dpr), expectH: Math.round(opts.height * opts.dpr) };
     }
@@ -177,6 +194,11 @@ export class ChromiumBackend implements CaptureBackend {
       opts.format === "png" &&
       typeof OffscreenCanvas !== "undefined"
     ) {
+      // The tiled path returns before the normal assessment below; apply the same large-capture
+      // confirmation gate so a 40–100 MP tall page is not silently captured without consent.
+      if (pixels > LIMITS.confirmPixels && !opts.confirmLarge) {
+        throw new CaptureError("CONFIRM_REQUIRED", en.errors.CONFIRM_REQUIRED, { pixels });
+      }
       stage(ctx, en.steps.capturing, 4);
       const result = await withTimeout(
         captureTiledFullPage(cdp, opts.width, cssHeight, opts.dpr),

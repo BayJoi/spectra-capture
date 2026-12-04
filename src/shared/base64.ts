@@ -27,12 +27,8 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/** Decodes a data URL into a Blob. Works in a service worker (no DOM needed). */
-export async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
-  const comma = dataUrl.indexOf(",");
-  if (comma < 0) throw new Error("bad data url");
-  const base64 = dataUrl.slice(comma + 1);
-  const bytes = decodeBase64(base64);
-  return new Blob([bytes as BlobPart], { type: "image/png" });
+/** Builds a Blob from raw base64 (as returned by chrome.debugger screenshots). */
+export function base64ToBlob(base64: string, mime: string): Blob {
+  return new Blob([decodeBase64(base64) as BlobPart], { type: mime });
 }
 

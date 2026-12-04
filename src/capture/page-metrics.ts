@@ -17,12 +17,12 @@ export async function getContentSize(cdp: CommandSender): Promise<{ width: numbe
 }
 
 /** Runs a fixed expression in the page. Only the returned value comes back, never page content. */
-export async function evaluate<T>(cdp: CommandSender, expression: string): Promise<T> {
+export async function evaluate<T>(cdp: CommandSender, expression: string, timeoutMs?: number): Promise<T> {
   const response = await cdp.send<{ result?: { value?: T }; exceptionDetails?: unknown }>("Runtime.evaluate", {
     expression,
     returnByValue: true,
     awaitPromise: true,
-  });
+  }, timeoutMs);
   if (response.exceptionDetails) throw new CaptureError("PROTOCOL");
   return response.result?.value as T;
 }
@@ -39,24 +39,44 @@ export async function waitForReady(cdp: CommandSender, aborted: () => boolean, t
 }
 
 /**
- * Scrolls down in steps so lazy images can load, then returns to the top.
- * It is bounded (80 steps at most) and reads only the scroll height.
+ * Scrolls down in overlapping steps so lazy images and IntersectionObserver content load, then
+ * restores the visitor's original scroll position. Bounded (80 steps at most) and reads only the
+ * scroll height — no page content leaves the page.
  */
 export const WARM_UP_EXPRESSION = `(async () => {
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const sc = document.scrollingElement || document.documentElement;
+  const originalY = sc.scrollTop;
   const step = Math.max(200, Math.floor(window.innerHeight * 0.8));
-  let limit = document.documentElement.scrollHeight;
+  let limit = sc.scrollHeight;
   let steps = 0;
   for (let y = 0; y < limit && steps < 80; y += step, steps += 1) {
-    window.scrollTo(0, y);
-    await pause(150);
-    limit = Math.max(limit, document.documentElement.scrollHeight);
+    sc.scrollTop = y;
+    await pause(300);
+    limit = Math.max(limit, sc.scrollHeight);
   }
-  window.scrollTo(0, 0);
-  await pause(300);
-  return { steps: steps, height: document.documentElement.scrollHeight };
+  // Give in-flight lazy images a bounded chance to finish before the page is measured.
+  const pending = Array.from(document.images).filter((img) => !img.complete);
+  await Promise.race([
+    Promise.all(pending.map((img) => img.decode().catch(() => undefined))),
+    pause(2500),
+  ]);
+  const height = sc.scrollHeight;
+  sc.scrollTop = originalY;
+  await pause(200);
+  return { steps: steps, height: height, restored: originalY, stable: Math.abs(sc.scrollTop - originalY) <= 2 };
 })()`;
 
-export async function warmUpLazyContent(cdp: CommandSender): Promise<{ steps: number; height: number }> {
-  return (await evaluate<{ steps: number; height: number } | undefined>(cdp, WARM_UP_EXPRESSION)) ?? { steps: 0, height: 0 };
+export interface WarmUpResult {
+  steps: number;
+  height: number;
+  restored: number;
+  stable: boolean;
+}
+
+export async function warmUpLazyContent(cdp: CommandSender, timeoutMs?: number): Promise<WarmUpResult> {
+  // The expression can take ~27 s on a long page; the default 20 s command timeout would abort it
+  // before it restores the visitor's scroll position. The caller passes the capture budget.
+  return (await evaluate<WarmUpResult | undefined>(cdp, WARM_UP_EXPRESSION, timeoutMs)) ??
+    { steps: 0, height: 0, restored: 0, stable: false };
 }

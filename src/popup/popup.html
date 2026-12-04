@@ -1,11 +1,12 @@
 <!doctype html>
-<html lang="en" data-theme="light" data-motion="on">
+<html lang="en" data-motion="on">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Spectra Capture</title>
     <link rel="stylesheet" href="tokens.css" />
     <link rel="stylesheet" href="button.css" />
+    <link rel="stylesheet" href="dropdown.css" />
     <link rel="stylesheet" href="popup.css" />
     <link rel="stylesheet" href="motion.css" />
   </head>
@@ -16,14 +17,9 @@
       <div class="shutter" aria-hidden="true"><span></span><span></span></div>
 
       <header class="masthead">
-        <span class="mark"><img src="brand/spectra-mark.svg" data-brand="spectra-mark" alt="" width="34" height="34" /></span>
+        <span class="mark"><img src="brand/spectra-mark.svg" alt="" width="34" height="34" /></span>
         <h1 id="title" data-i18n="app.name">Spectra Capture</h1>
         <div class="tools">
-          <button type="button" class="theme-switch" id="theme-toggle" role="switch" aria-checked="false">
-            <span class="ts-opt" data-i18n="ui.themeLight"></span>
-            <span class="ts-opt" data-i18n="ui.themeDark"></span>
-            <span class="ts-thumb" aria-hidden="true"></span>
-          </button>
           <a class="help-link" href="#" id="help-link" data-i18n="ui.help"></a>
         </div>
       </header>
@@ -151,7 +147,6 @@
           <div class="group">
             <span class="label" data-i18n="ui.optionsTitle"></span>
             <div class="tool-list">
-              <label class="tool-row"><input id="dark-mode" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.darkMode"></b></span></label>
               <label class="tool-row"><input id="hide-fixed" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.hideFixed"></b></span></label>
               <label class="tool-row"><input id="save-as" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.saveAs"></b><small data-i18n="ui.saveAsHint"></small></span></label>
               <label class="tool-row"><input id="copy-clipboard" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.clipboard"></b><small data-i18n="ui.clipboardHint"></small></span></label>
@@ -176,6 +171,10 @@
       <p class="sr-only" id="field-error" role="alert" aria-live="assertive"></p>
 
       <footer class="footer">
+        <div class="zoom-warning" id="zoom-warning" hidden>
+          <span id="zoom-warning-text"></span>
+          <button type="button" class="ghost" id="zoom-reset" data-i18n="ui.zoomReset"></button>
+        </div>
         <button type="button" class="primary" id="capture">
           <span class="btn-label" id="capture-label" data-i18n="ui.capture"></span>
         </button>

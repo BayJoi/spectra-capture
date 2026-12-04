@@ -1,4 +1,4 @@
-# Manual browser steps (version 0.7.1)
+# Manual browser steps (version 0.8.0)
 
 The automated Playwright tests load the real unpacked extension in Chromium, but a human pass is
 still useful for devices and visual checks. Install the extension first (see INSTALL.txt). Then do
@@ -34,13 +34,13 @@ only — there is no Firefox or MV2 build. Record results in `docs/TESTING.md`, 
    Element show a picker with corner brackets and a small square that travels around the perimeter;
    press Escape to cancel. There is no text-selection mode. The picker waits indefinitely by default;
    tick "Picker timeout" on the Settings tab to end it after 60 seconds.
-10. **Settings tab.** On tab 3 (Settings), check all seven switches: delay, dark mode for capture,
-    hide sticky elements, Save As, copy to clipboard, annotate and save notifications (on by
-    default). Tick "Picker timeout" and confirm an Area pick ends after 60 seconds.
-11. **Theme, motion and dark capture.** Use the theme switch in the header to change the popup between
-    light and dark. On the Output page, turn off "Motion effects" and check that the picker brackets
-    and runner become still. On the Settings tab, tick "Dark mode for capture" to capture the site's
-    dark colour scheme; "Save notifications" is on by default and can be turned off here.
+10. **Settings tab.** On tab 3 (Settings), check the delay menu and the six switches: hide sticky
+    elements, Save As (on by default), copy to clipboard, annotate, save notifications (on by
+    default) and picker timeout (off by default). Tick "Picker timeout" and confirm an Area pick
+    ends after 60 seconds.
+11. **Motion.** On the Output page, turn off "Motion effects" and check that the picker brackets
+    and runner become still. "Save notifications" is on by default and can be turned off on the
+    Settings tab.
 
 Write down the browser name and version, the Chromium version, the operating system, and the result
 of each step. Write the saved file's width and height too. A step that was not run stays "not run".

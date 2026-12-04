@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { isCapturableUrl, runCapture } from "../../../src/capture/capture-controller";
+import { isCapturableUrl, isLocalOrExtensionUrl, runCapture } from "../../../src/capture/capture-controller";
+import { isStorePage, unsupportedErrorCode } from "../../../src/shared/urls";
 import { WARM_UP_EXPRESSION } from "../../../src/capture/page-metrics";
 import { FakeTransport, baseOptions, makeEnv } from "./helpers";
 
@@ -29,11 +30,14 @@ describe("viewport capture", () => {
       captureBeyondViewport: false,
     });
     expect(fake.methods()).toEqual([
-      // Stale-overlay cleanup runs first on every capture, then the normal flow.
+      // Stale-overlay and hover-marker cleanup run first on every capture, then the normal flow.
       "Overlay.setInspectMode",
       "Overlay.hideHighlight",
       "Runtime.evaluate",
+      "Runtime.evaluate",
       "Emulation.setDeviceMetricsOverride",
+      // Ready check, then the hover-freeze probe for Visible/Full page.
+      "Runtime.evaluate",
       "Runtime.evaluate",
       "Page.captureScreenshot",
       "Emulation.clearDeviceMetricsOverride",
@@ -51,15 +55,27 @@ describe("viewport capture", () => {
     expect(fake.paramsFor("Page.captureScreenshot")).toMatchObject({ format: "jpeg", quality: 80 });
   });
 
-  test("warm-up runs the bounded scroll expression and logs the step count", async () => {
+  test("warm-up runs only for full page, uses the real scroller and waits for images", async () => {
+    const fake = new FakeTransport();
+    fake.imageWidth = 1440;
+    fake.imageHeight = 3200;
+    const harness = makeEnv(fake);
+    await runCapture("j", viewport({ warmUp: true, mode: "fullpage" }), harness.env);
+    const expressions = fake.calls.map((c) => c.params?.expression);
+    expect(expressions).toContain(WARM_UP_EXPRESSION);
+    expect(WARM_UP_EXPRESSION).toContain("document.scrollingElement");
+    expect(WARM_UP_EXPRESSION).toContain("originalY");
+    expect(WARM_UP_EXPRESSION).toContain("img.decode()");
+    expect(WARM_UP_EXPRESSION).toContain("stable:");
+    expect(harness.logs.some((l) => l.message.includes("Scrolled 3 step(s)"))).toBe(true);
+  });
+
+  test("warm-up is ignored in visible mode", async () => {
     const fake = new FakeTransport();
     fake.imageWidth = 1440;
     fake.imageHeight = 900;
-    const harness = makeEnv(fake);
-    await runCapture("j", viewport({ warmUp: true }), harness.env);
-    const expressions = fake.calls.map((c) => c.params?.expression);
-    expect(expressions).toContain(WARM_UP_EXPRESSION);
-    expect(harness.logs.some((l) => l.message.includes("Scrolled 3 step(s)"))).toBe(true);
+    await runCapture("j", viewport({ warmUp: true, mode: "viewport" }), makeEnv(fake).env);
+    expect(fake.calls.map((c) => c.params?.expression)).not.toContain(WARM_UP_EXPRESSION);
   });
 
   test("refuses output that is too large before touching the browser", async () => {
@@ -222,13 +238,45 @@ describe("refusals before any browser work", () => {
     expect(fake.methods()).toEqual([]);
   });
 
-  test("restricted pages are refused and nothing is attached", async () => {
+  test("extension pages are refused with EXTENSION_PAGE and nothing is attached", async () => {
     const fake = new FakeTransport();
     const harness = makeEnv(fake, { url: "chrome-extension://abcd/secret-page.html" });
     const err = await runCapture("j", viewport(), harness.env).catch((e: unknown) => e);
-    expect(err).toMatchObject({ code: "RESTRICTED_URL" });
+    expect(err).toMatchObject({ code: "EXTENSION_PAGE" });
     expect((err as Error).message).not.toContain("secret");
     expect(fake.attachCalls).toEqual([]);
+  });
+
+  test("local files are refused with an explicit LOCAL_FILE error", async () => {
+    const fake = new FakeTransport();
+    const harness = makeEnv(fake, { url: "file:///home/user/private.html" });
+    const err = await runCapture("j", viewport(), harness.env).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: "LOCAL_FILE" });
+    expect((err as Error).message).toContain("file://");
+    expect(fake.attachCalls).toEqual([]);
+  });
+
+  test("a zoomed tab is normalised to 100% and its own zoom is restored afterwards", async () => {
+    const fake = new FakeTransport();
+    fake.imageWidth = 1440;
+    fake.imageHeight = 900;
+    const harness = makeEnv(fake, { zoom: 1.5 });
+    await runCapture("j", viewport(), harness.env);
+    expect(harness.zoomCalls).toEqual([[7, 1], [7, 1.5]]);
+    expect(harness.logs.some((l) => l.message.includes("restored to 150%"))).toBe(true);
+  });
+
+  test("a failed zoom normalisation does not restore a wrong value", async () => {
+    const fake = new FakeTransport();
+    fake.imageWidth = 1440;
+    fake.imageHeight = 900;
+    const harness = makeEnv(fake, { zoom: 0.8 });
+    await runCapture("j", viewport(), {
+      ...harness.env,
+      setZoom: async () => { throw new Error("denied"); },
+    });
+    expect(harness.zoomCalls).toEqual([]);
+    expect(harness.logs.some((l) => l.message.includes("Tab zoom could not be changed"))).toBe(true);
   });
 
   test("no active tab is reported", async () => {
@@ -249,5 +297,32 @@ describe("isCapturableUrl", () => {
     for (const url of ["chrome://settings", "chrome-extension://x/y", "file:///etc/hosts", "about:blank", "javascript:alert(1)", "", undefined, "not a url"]) {
       expect(isCapturableUrl(url)).toBe(false);
     }
+  });
+
+  test("local and extension URLs are classified separately from browser pages", () => {
+    expect(isLocalOrExtensionUrl("file:///home/user/index.html")).toBe(true);
+    expect(isLocalOrExtensionUrl("chrome-extension://abcd/page.html")).toBe(true);
+    expect(isLocalOrExtensionUrl("moz-extension://abcd/page.html")).toBe(true);
+    expect(isLocalOrExtensionUrl("chrome://settings")).toBe(false);
+    expect(isLocalOrExtensionUrl("https://example.com/")).toBe(false);
+  });
+
+  test("each unsupported page gets its own actionable reason", () => {
+    expect(unsupportedErrorCode("https://example.com/")).toBeNull();
+    expect(unsupportedErrorCode("http://localhost:8000/")).toBeNull();
+    expect(unsupportedErrorCode("file:///home/user/index.html")).toBe("LOCAL_FILE");
+    expect(unsupportedErrorCode("chrome-extension://abcd/page.html")).toBe("EXTENSION_PAGE");
+    expect(unsupportedErrorCode("moz-extension://abcd/page.html")).toBe("EXTENSION_PAGE");
+    expect(unsupportedErrorCode("chrome://settings")).toBe("RESTRICTED_URL");
+    expect(unsupportedErrorCode("about:blank")).toBe("RESTRICTED_URL");
+    expect(unsupportedErrorCode(undefined)).toBe("RESTRICTED_URL");
+  });
+
+  test("browser extension stores are detected before attaching", () => {
+    expect(isStorePage("https://chromewebstore.google.com/detail/example/abc")).toBe(true);
+    expect(isStorePage("https://chrome.google.com/webstore/category/extensions")).toBe(true);
+    expect(isStorePage("https://microsoftedge.microsoft.com/addons/detail/example/abc")).toBe(true);
+    expect(isStorePage("https://chrome.google.com/intl/en/docs")).toBe(false);
+    expect(unsupportedErrorCode("https://chromewebstore.google.com/detail/example/abc")).toBe("RESTRICTED_URL");
   });
 });

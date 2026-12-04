@@ -5,6 +5,7 @@
  *   CHROME_PATH="/path/to/chromium" bun run snapshots
  */
 import { mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_PREFS } from "../../../src/settings/settings-store";
 import { DevToolsTransport, launchBrowser, openPage } from "./devtools";
@@ -16,7 +17,7 @@ if (!binary) {
 }
 
 const DIST = process.env.SPECTRA_DIST ?? join(import.meta.dir, "../../../dist");
-const OUT = join(process.env.TMPDIR ?? "/tmp", "spectra-ui");
+const OUT = join(process.env.TMPDIR ?? process.env.TEMP ?? tmpdir(), "spectra-ui");
 await mkdir(OUT, { recursive: true });
 
 const server = Bun.serve({
@@ -54,9 +55,7 @@ const logs = [
 
 const scenarios: Array<{ name: string; prefs: Record<string, unknown>; job?: Record<string, unknown>; logs?: unknown[]; open?: boolean }> = [
   { name: "light-idle", prefs: { ...DEFAULT_PREFS, width: 1440, height: 900, dpr: 1, ratio: "16:10" } },
-  { name: "dark-idle", prefs: { ...DEFAULT_PREFS, width: 2160, height: 1440, dpr: 3, ratio: "3:2", theme: "dark" } },
   { name: "light-done-console", prefs: { ...DEFAULT_PREFS, width: 2160, height: 1440, dpr: 3, ratio: "3:2" }, job: { jobId: "demo", status: "done", step: "Saved", progress: 5, updatedAt: now }, logs, open: true },
-  { name: "dark-running", prefs: { ...DEFAULT_PREFS, width: 3840, height: 2160, dpr: 1, ratio: "16:9", theme: "dark", mode: "fullpage" }, job: { jobId: "demo", status: "running", step: "Capturing", progress: 4, updatedAt: now } },
   { name: "light-needs-confirm", prefs: { ...DEFAULT_PREFS, width: 4000, height: 4000, dpr: 2, ratio: "1:1" }, job: { jobId: "demo", status: "needs-confirm", step: "Waiting for confirmation", pixels: 64000000, progress: 4, updatedAt: now } },
 ];
 

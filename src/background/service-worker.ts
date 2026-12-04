@@ -3,6 +3,7 @@ import { chromeTransport, watchTabNavigation } from "../capture/chrome-transport
 import { DEFAULT_TIMEOUTS, type CaptureEnv } from "../capture/capture-controller";
 import { saveImage } from "../capture/download";
 import { clearPickerArtifacts } from "../capture/effects";
+import { clearStaleHoverMarks } from "../capture/hover-state";
 import { PROTOCOL_VERSION, type CommandSender } from "../capture/debugger-session";
 import { createLogger } from "../shared/log";
 import { createSessionLogSink, readJob, writeJob } from "../shared/job-store";
@@ -20,6 +21,7 @@ const env: CaptureEnv = {
     return tab ? { id: tab.id, url: tab.url } : undefined;
   },
   watchNavigation: watchTabNavigation,
+  setZoom: (tabId, factor) => chrome.tabs.setZoom(tabId, factor),
   saveImage,
   // createBackground replaces this with the function that owns the in-memory job record.
   report: () => undefined,
@@ -46,6 +48,8 @@ createBackground({
         send: (method, params) => chromeTransport.send(tabId, method, params),
       };
       await clearPickerArtifacts(sender);
+      // Interrupted picks can also leave hover markers behind; they are inert but must not linger.
+      await clearStaleHoverMarks(sender);
     } catch {
       // Best effort: the tab may have navigated or closed.
     }

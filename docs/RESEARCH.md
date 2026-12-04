@@ -16,7 +16,7 @@ Researched 14–16 November 2026. Claims below are tied to the sources read at t
 | --- | --- |
 | `chrome.debugger` exposes the CDP `Emulation` and `Page` domains. `Emulation.setDeviceMetricsOverride` sets an exact CSS viewport and device scale factor; `Page.captureScreenshot` takes the picture. | [Chrome debugger API](https://developer.chrome.com/docs/extensions/reference/api/debugger), [CDP Page domain](https://chromedevtools.github.io/devtools-protocol/tot/Page/) |
 | Flat debugger sessions (for out-of-process iframes) need Chrome 125+. | [Chrome debugger API](https://developer.chrome.com/docs/extensions/reference/api/debugger) |
-| Chrome 155–158 shipped stricter attach-time enterprise restrictions, then **rolled them back on 3–4 November 2026**: off by default in 158/159, server-side config for 155–157. | [Chrome Developers blog](https://developer.chrome.com/blog/debugger-enterprise-policy-restrictions), 8 September 2026 + rollback note |
+| Chrome 155–158 shipped stricter attach-time enterprise restrictions, then **rolled them back on 3–4 November 2026**: off by default in 158/159, server-side config for 155–157. External reports, not reproduced here. | [Chrome Developers blog](https://developer.chrome.com/blog/debugger-enterprise-policy-restrictions), 8 September 2026 + rollback note |
 | CDP sits below the origin model; `debugger` can reach `Runtime.evaluate`, network bodies and HttpOnly cookies. | [IEEE EuroSP 2023](https://www.computer.org/csdl/proceedings-article/eurosp/2023/651200a832/1OFthOyAM7e), "Chrowned by an Extension" |
 
 **Decision:** attach only on an explicit capture action, to one tab; refuse already-attached tabs; watch navigation; detach in `finally` and on recovery; never expose CDP to page-derived data.
@@ -40,7 +40,7 @@ Researched 14–16 November 2026. Claims below are tied to the sources read at t
 | Blob URLs created in an extension page work with `downloads.download`; revoke them only after completion. | [Chrome downloads API](https://developer.chrome.com/docs/extensions/reference/downloads/) |
 | `chrome.notifications.create()` shows a system notification and needs the `notifications` permission. | [Chrome notifications API](https://developer.chrome.com/docs/extensions/reference/api/notifications) |
 
-**Decision:** omit `saveAs` so the browser preference governs; use a best-effort system notification as save confirmation. The user can switch it off in the Settings tab: the service worker reads the `notifications` preference from local storage and skips `notifications.create()` when it is false. MV3 cannot drop a declared permission at runtime, so the manifest permission stays.
+**Decision:** the user's own **Ask where to save** switch (on by default) is passed as `saveAs`, so the extension requests a location; the browser's own **Ask where to save** preference can still override that. When the switch is off the field is omitted and the browser's preference alone decides, so it may still prompt. Use a best-effort system notification as save confirmation. The user can switch it off in the Settings tab: the service worker reads the `notifications` preference from local storage and skips `notifications.create()` when it is false. MV3 cannot drop a declared permission at runtime, so the manifest permission stays.
 
 ## 5. Typeface
 
@@ -77,7 +77,7 @@ Apache 2.0 is permissive, adds an explicit patent grant, and has no copyleft. [A
 
 Every feature change must update code, tests, screenshots and docs in one commit, following [MAINTENANCE.md](MAINTENANCE.md). This prevents the stale claims that affected earlier versions.
 
-## 11. Interactive capture and CDP tooling (0.7.1)
+## 11. Interactive capture and CDP tooling
 
 Three parallel research passes covered region capture, CDP element inspection, and MV3 UI constraints.
 
@@ -90,14 +90,13 @@ Three parallel research passes covered region capture, CDP element inspection, a
 | The accessibility tree has roles (`button`, `article`, `region`) but **no `card` role and no bounding box**; bridge `backendDOMNodeId` to `DOM.getBoxModel`. Card detection is a DOM/CSS heuristic. | [AX profile](https://recursiveai.org/onehtml/docs/accessibility-chromium-profile/), [CDP Accessibility](https://chromedevtools.github.io/devtools-protocol/tot/Accessibility/) |
 | `Runtime.evaluate` with `awaitPromise:true` can await a fixed-expression overlay that resolves a rectangle; `Runtime.addBinding` provides a page→extension channel. Injecting a `<style>` tag can be blocked by page CSP, but direct `el.style.*` property assignment is not. | [CDP Runtime](https://chromedevtools.github.io/devtools-protocol/tot/Runtime/), [MDN style-src](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/style-src) |
 | `clipboardWrite` enables `navigator.clipboard.write` in extension pages; offscreen documents cannot be focused, so a focused extension tab is the reliable path (Chrome 157+ allows service workers). | [MDN clipboard](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Interact_with_the_clipboard), [Chrome offscreen](https://developer.chrome.com/docs/extensions/reference/api/offscreen) |
-| `Emulation.setEmulatedMedia({features:[{name:"prefers-color-scheme",value:"dark"}]})` emulates a site's dark scheme; `setAutoDarkModeOverride` forces one. Both must be restored. | [CDP Emulation](https://chromedevtools.github.io/devtools-protocol/tot/Emulation/), [DevTools rendering](https://developer.chrome.com/docs/devtools/rendering/emulate-css) |
 | An open-source MV3 extension (OpenScreenShot) ships region, element, delayed, annotated and clipboard captures with empty `host_permissions`, using the same fixed-expression overlay approach. | [OpenScreenShot README](https://raw.githubusercontent.com/PGHQdev/OpenScreenShot/main/README.md), [region-select.ts](https://raw.githubusercontent.com/PGHQdev/OpenScreenShot/main/src/content/region-select.ts) |
 
-**Decision:** ship the native CDP picker with a fixed-expression fallback, keep all page evaluation in compile-time constant strings, validate region geometry in the worker, and keep every effect reversible through the existing cleanup stack. No host permissions or content scripts were added.
+**Decision:** use a fixed-expression injected overlay for every pick, keep all page evaluation in compile-time constant strings, validate region geometry in the worker, and keep every effect reversible through the existing cleanup stack. No host permissions or content scripts were added. (The initially considered native-picker path was later disabled — see the follow-up finding below.)
 
 **Follow-up finding (real-browser reports):** `Overlay.screenshotRequested.viewport` is already a document-relative clip — DevTools passes it straight into `Page.captureScreenshot` — so adding a scroll offset shifts the capture. More importantly, Chrome's native inspector highlight is drawn on the compositor surface and appears in `Page.captureScreenshot` even after `Overlay.hideHighlight()`. Even a full detach/re-attach with the native path left the blue box in element captures. The shipped design therefore **disables the native picker** and always uses a fixed-expression injected overlay, which is removed from the DOM before capture. It uses `pointer-events:none` so `elementFromPoint` can see the page, restores the document cursor, and falls back to the raw element under the pointer so every pick returns something. The popup closes during picking, and a fresh re-attached debugger session takes the final image so no overlay can be baked in and all content is rendered. Verified with a real-browser Playwright diagnostic (drag rect, element hover/click, overlay removal, cursor restore).
 
-## 9. Overlay motion and paint performance
+## 12. Overlay motion and paint performance
 
 | Finding | Source |
 | --- | --- |
@@ -107,3 +106,24 @@ Three parallel research passes covered region capture, CDP element inspection, a
 | Modern UI motion favours soft, short, bounce-free easing and settle-style feedback (magnet/spotlight patterns) rather than overshoot springs. | [React Bits](https://reactbits.dev) (Magnet, Glare Hover, SpotlightCard), [Motion examples](https://motion.dev/examples) |
 
 **Decision:** the Area veil is a single translucent background, box-shadows stay static, ambient and settle motion are opacity-only, and pointer work is rAF-batched. Continuous feedback comes from two loops — one smooth opacity pulse shared by all four brackets and one small accent square tracing the perimeter — with the overlay and Element highlight fading in and out. The Element highlight uses a 0.28s `cubic-bezier(.2,.8,.2,1)` geometry transition (no overshoot, no scale stretch) with an opacity flash on target change. React Bits and Motion were visual reference only — no third-party code is used. The picker timeout is user-controlled and off by default: picking waits for the user rather than expiring after 60 s.
+
+## 13. Browser zoom, local files and lazy content
+
+| Finding | Source |
+| --- | --- |
+| `chrome.tabs.getZoom()` / `setZoom()` read and change browser page zoom; neither needs a manifest permission beyond `tabs`. | [Chrome tabs API](https://developer.chrome.com/docs/extensions/reference/api/tabs#method-getZoom) |
+| `Emulation.setDeviceMetricsOverride` sets viewport width/height and `deviceScaleFactor`; `Emulation.setPageScaleFactor` is a separate experimental command. Neither is the same as Chrome's persistent page zoom. | [CDP Emulation](https://chromedevtools.github.io/devtools-protocol/tot/Emulation/), [headless zoom overview](https://sekin.in/how-to-set-the-zoom-level-in-headless-chrome/) |
+| Chrome blocks debugger access to local files unless the extension has file access and the user enabled "Allow access to file URLs"; a `file:///*` host permission would break this project's no-host-permission model. | [Chrome debugger API](https://developer.chrome.com/docs/extensions/reference/api/debugger), [Chromium file-access change](https://github.com/chromium/chromium/commit/925a1926434ee8e71b7adac47989df27e64b69d6) |
+| `Page.captureScreenshot` with `captureBeyondViewport` enlarges the render target but does not move the real viewport, so `loading="lazy"`, IntersectionObserver reveals and `content-visibility: auto` do not trigger; incremental scrolling with short waits is the accepted workaround. | [Playwright lazy-load issue](https://github.com/microsoft/playwright/issues/19861), [full-page capture analysis](https://screenshotforweb.com/blog/puppeteer-full-page-screenshot) |
+
+**Decision:** refuse local files with a dedicated error instead of requesting file access; warn about browser zoom, temporarily normalise it to 100% for each capture and restore it in cleanup, with the Reset zoom button as a separate permanent change; keep and improve the opt-in lazy-image scroll pass, restoring the original scroll position afterwards.
+
+## 14. Keeping CSS hover states for a capture
+
+| Finding | Source |
+| --- | --- |
+| `CSS.forcePseudoState` keeps a node in a pseudo-class (`hover`) for the lifetime of the debugger session; it requires the DOM and CSS domains and is cleared by detaching. | [CDP CSS](https://chromedevtools.github.io/devtools-protocol/tot/CSS/#method-forcePseudoState) |
+| A forced state survives `Emulation.setDeviceMetricsOverride` and `Page.captureScreenshot`, so the crop can be taken at the chosen viewport/density with the hover still applied. | Local Playwright/CDP probe, 2026-11-28 |
+| Removing a forced hover after `Emulation.clearDeviceMetricsOverride` can leave the old hover styles in Chromium's cached style tree even though `element.matches(':hover')` is false. Clearing hover first and restoring metrics afterwards avoids it. | Local Playwright/CDP probe, 2026-11-28 |
+
+**Decision:** the picker marks the CSS `:hover` chain at the start of a selection (plus a chain held just before the drag) and Visible/Full page mark the chain present at capture start. The backend forces those nodes to `hover` before the screenshot and clears the force before restoring the viewport. Markers are attributes and forced state exists only in the debugger session, so the page's own styles are never edited. This covers CSS-driven menus; JavaScript menus that react to pointer events still need the delay option.

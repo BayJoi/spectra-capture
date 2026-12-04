@@ -1,4 +1,4 @@
-# Security and privacy (version 0.7.1)
+# Security and privacy (version 0.8.0)
 
 ## Summary
 
@@ -20,6 +20,7 @@
 | `notifications` | Best-effort confirmation that a screenshot was saved. The permission stays declared, but the notification is only shown when the user leaves "Save notifications" on in the Settings tab; the worker reads that preference before creating it. |
 | `tabs` | Reads each tab's URL/title/favicon metadata so the target page can be identified reliably. No page content. |
 | `clipboardWrite` | Lets the copy page write the captured PNG to the system clipboard. |
+| `fontSettings` | Lists the installed font families for the annotation editor's Font menu. It reads the local font list only; no page content and no network. |
 
 ## Trust boundaries
 
@@ -28,10 +29,12 @@
 | Web page → extension | None. Pages cannot send extension messages or read extension state. No `externally_connectable`, no content scripts. |
 | Popup → worker | Only `START_CAPTURE` is accepted; all options are re-validated in the worker. |
 | Worker → offscreen | Only messages with `target: "offscreen"` are handled; only extension contexts can send them. |
-| Page content → logs | Only fixed messages and numbers are logged. Raw browser error text is never shown because it may contain a URL. |
+| Page content → logs | Stable messages and numbers are logged; raw browser error text is URL-sanitised before display and is never used as page data. |
 | Page content → file name | Built only from validated integers, fixed enums and a timestamp; title and URL are never used. |
 | Storage → settings | Preferences are rebuilt field by field; unknown keys are dropped. |
-| Page → extension (region picker) | The injected overlay and bindings use fixed expression strings; page-derived geometry is validated as four finite numbers and a positive area, then re-gated in the worker. |
+| Capture → annotate/copy | The image is a single-use IndexedDB record on the extension origin, read once and deleted before the editor uses it. No URL, title or page content is included. |
+| User text → annotation canvas | Text, layer names and colours are drawn with Canvas `fillText`/`textContent`; no HTML, `innerHTML` or script is created from user input. |
+| Page → extension (region picker) | The injected overlay and bindings use fixed expression strings; page-derived geometry is validated as four finite numbers and a positive area, then re-gated in the worker. Hover preservation only sets a `data-spectra-hover-freeze` marker attribute and forces `:hover` through CDP's `CSS` domain; markers are removed after the job and cleared again at the start of the next capture, and the force is cleared by cleanup or by detaching. |
 | Page → extension (effects) | Countdown, sticky-hiding and overlay code are compile-time constants; no page string is ever interpolated into an evaluated expression. |
 
 ## Threats and mitigations
@@ -42,11 +45,12 @@
 - **Navigation during capture.** `watchTabNavigation()` flags a new `loading` status and the job is discarded rather than saved against the wrong page.
 - **Worker restart mid-job (audit finding F1, medium, fixed).** MV3 service workers can unload mid-capture. The job records the attached tab; on the next wake `recover()` detaches the debugger for the recorded tab and marks the job `INTERRUPTED`.
 - **Oversized output.** `assessOutput()` gates before viewport work and after full-page or region measurement; >40 MP needs confirmation, >100 MP is refused. Very tall pages are captured as bounded slices and stitched locally instead of relying on one compositor capture.
-- **Interactive selection.** The picker is a fixed-expression overlay injected through the existing CDP session. It uses `pointer-events:none` so it cannot intercept page input, restores the cursor, and removes itself before capture — including all window listeners (the area picker's `pointerdown` handler cancels the default action, so leaving it attached would suppress text selection until refresh). A fresh debugger session takes the final image, so no CDP highlight or overlay animation can be baked in. The user can cancel with Escape; the job is cleaned up and no file is written. The only values interpolated into the expression are the validated theme (`light`/`dark`) and booleans from the user's own settings; no page data is ever read into it.
-- **Page effects are temporary.** Dark-mode and sticky-element changes are undone in the cleanup stack, and restored after an event-page restart via the recorded job. A capture never leaves the page altered.
+- **Interactive selection.** The picker is a fixed-expression overlay injected through the existing CDP session. It uses `pointer-events:none` so it cannot intercept page input, restores the cursor, and removes itself before capture — including all window listeners (the area picker's `pointerdown` handler cancels the default action, so leaving it attached would suppress text selection until refresh). A fresh debugger session takes the final image, so no CDP highlight or overlay animation can be baked in. The user can cancel with Escape; the job is cleaned up and no file is written. The only values interpolated into the expression are booleans from the user's own settings; no page data is ever read into it.
+- **Page effects are temporary.** Sticky-element changes are undone in the cleanup stack, and restored after an event-page restart via the recorded job. A capture never leaves the page altered.
 - **Corrupt or empty image.** PNG/JPEG headers are parsed and dimensions compared with the expected size (0.2% tolerance) before saving.
 - **Path traversal in filenames.** `sanitizeFilenamePart()` keeps only `[A-Za-z0-9_-]`.
-- **Enterprise restrictions.** Chrome 155–158 attach-time debugger policy checks were rolled back in November 2026; the extension classifies either state into stable error codes without logging raw browser messages.
+- **No local-file or extension-page access.** `isCapturableUrl()` accepts only `http:`/`https:` and refuses known extension stores before attaching. Chrome's `file://` access would require a host permission plus the user's "Allow access to file URLs" toggle, and enabling it would let CDP read arbitrary local files; both are deliberately avoided. `file://` reports `LOCAL_FILE` with localhost-server instructions, extension pages report `EXTENSION_PAGE`, and browser pages/stores report `RESTRICTED_URL`; the popup never substitutes another tab. Browser zoom is read via `chrome.tabs.getZoom`. When it is not 100%, the worker temporarily sets it to 1 for the capture and restores the original factor in its cleanup stack (even on failure); the popup's Reset zoom button is a separate, explicit user action. Zoom is never left changed by a capture.
+- **Enterprise restrictions.** Chrome 155–158 attach-time debugger policy checks were rolled back in November 2026, per external reports that were not reproduced here; the extension classifies either state into stable error codes without logging raw browser messages.
 
 ## Source audit results
 
@@ -74,7 +78,7 @@ Sources and dates are in `RESEARCH.md`, section 9. The issues that matter for th
 
 - The debugging banner is unavoidable on every capture and cannot be hidden.
 - `debugger` is powerful by design; install only from a source you trust.
-- Blob URL → `chrome.downloads` across extension contexts is reliable in Chromium; that path is exercised in development tests.
+- Blob URL → `chrome.downloads` across extension contexts is reliable in Chromium; the automated tests stub this path, so a real save should still be smoke-tested manually.
 - Screenshots can contain private data. The extension neither encrypts nor deletes saved files.
 
 ## Planned hardening (not yet implemented)
@@ -82,7 +86,7 @@ Sources and dates are in `RESEARCH.md`, section 9. The issues that matter for th
 - Keep the service worker alive for the whole job with a `runtime.connect` port, so an unload mid-capture is exceptional rather than routine. Recovery is in place regardless.
 - Offer an `activeTab`-only capture mode for users who do not need viewport emulation, removing the `debugger` permission entirely.
 - Run an automated accessibility audit (axe/Lighthouse) in CI alongside the existing Playwright tests.
-- Exercise the interactive Area/Element pickers and the annotation editor in a real browser as part of the automated suite.
+- Exercise a real `chrome.downloads` save from the editor (the editor itself is now covered end-to-end by `bun run e2e:pw:annotate`; only the OS download dialog remains manual).
 
 ## Test browser note
 

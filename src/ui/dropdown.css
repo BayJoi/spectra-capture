@@ -1,0 +1,38 @@
+/*
+ * The one dropdown language used by the popup and the annotation editor.
+ * The trigger button differs (popup .dd-button, annotate .select-ctl); the panel, options, group
+ * labels and dealt-in reveal live here so both menus open, move and highlight identically.
+ */
+.dd-panel {
+  position: fixed; z-index: 50; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain;
+  margin: 0; padding: var(--s1) 0; list-style: none;
+  border: 2px solid var(--line); background: var(--paper); box-shadow: 4px 4px 0 var(--line);
+  clip-path: inset(0 0 100% 0); opacity: 0; transform: translateY(-6px);
+  pointer-events: none;
+  transition: clip-path .48s var(--ease), opacity .3s ease, transform .48s var(--ease);
+}
+.dd-panel[data-side="up"] { clip-path: inset(100% 0 0 0); transform: translateY(6px); }
+.dd-panel.is-open { clip-path: inset(0 0 0 0); opacity: 1; transform: none; pointer-events: auto; }
+.dd-group { padding: var(--s2) var(--s3) var(--s1); font-size: 9px; font-weight: 500; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); }
+.dd-option {
+  position: relative; display: flex; align-items: center; min-height: 32px; padding: 0 var(--s3);
+  font-size: 12px; font-weight: 500; cursor: pointer;
+  transition: background-color .22s ease, padding .38s var(--ease), color .22s ease;
+}
+.dd-option::before {
+  content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; background: var(--indigo);
+  transform: scaleY(0); transition: transform .38s var(--ease);
+}
+.dd-option.is-active { background: var(--select); padding-left: var(--s4); }
+.dd-option.is-active::before, .dd-option[aria-selected="true"]::before { transform: scaleY(1); background: var(--accent); }
+.dd-option[aria-selected="true"] { font-weight: 700; color: var(--accent-ink); background: var(--select-hover); }
+.dd-option[aria-disabled="true"] { opacity: .38; cursor: not-allowed; }
+.dd-option:not([aria-disabled="true"]):active { background: var(--accent); color: var(--on-accent); }
+.dd-panel.is-open .dd-option { animation: opt-in .55s var(--ease) both; animation-delay: calc(var(--i, 0) * 36ms + 70ms); }
+@keyframes opt-in { from { opacity: 0; transform: translateX(-10px); } }
+
+html[data-motion="off"] .dd-panel, html[data-motion="off"] .dd-panel.is-open .dd-option { transition: none; animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .dd-panel { transition: none; }
+  .dd-panel.is-open .dd-option { animation: none; }
+}

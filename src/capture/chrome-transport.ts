@@ -22,17 +22,6 @@ export const chromeTransport: CdpTransport = {
     chrome.debugger.onDetach.addListener(handler);
     return () => chrome.debugger.onDetach.removeListener(handler);
   },
-  onEvent(listener) {
-    const handler = (
-      source: chrome.debugger.Debuggee,
-      method: string,
-      params?: Record<string, any>,
-    ): void => {
-      if (typeof source.tabId === "number") listener(source.tabId, method, params ?? {});
-    };
-    chrome.debugger.onEvent.addListener(handler);
-    return () => chrome.debugger.onEvent.removeListener(handler);
-  },
 };
 
 export interface TabWatch {

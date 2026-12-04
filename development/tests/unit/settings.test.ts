@@ -21,7 +21,7 @@ describe("sanitizePrefs", () => {
   });
 
   test("falls back to defaults for every invalid field", () => {
-    const clean = sanitizePrefs({ width: "0", height: 1e9, dpr: 4, mode: "tiles", format: "webp", quality: 5, ratio: "7:3", theme: "blue" });
+    const clean = sanitizePrefs({ width: "0", height: 1e9, dpr: 4, mode: "tiles", format: "webp", quality: 5, ratio: "7:3" });
     expect(clean).toEqual(DEFAULT_PREFS);
   });
 
@@ -29,8 +29,8 @@ describe("sanitizePrefs", () => {
     expect(sanitizePrefs({ width: "1366" }).width).toBe(1366);
   });
 
-  test("keeps a valid ratio and theme, and turns motion on unless it is turned off", () => {
-    expect(sanitizePrefs({ ratio: "16:9", theme: "dark", motion: false })).toMatchObject({ ratio: "16:9", theme: "dark", motion: false });
+  test("keeps a valid ratio and turns motion on unless it is turned off", () => {
+    expect(sanitizePrefs({ ratio: "16:9", motion: false })).toMatchObject({ ratio: "16:9", motion: false });
     expect(sanitizePrefs({}).motion).toBe(true);
   });
 
@@ -41,12 +41,18 @@ describe("sanitizePrefs", () => {
   });
 
   test("inherited and polluted prototype properties are ignored", () => {
-    const inherited = Object.create({ width: 1000, theme: "dark", notifications: false });
+    const inherited = Object.create({ width: 1000, notifications: false });
     const clean = sanitizePrefs(inherited);
     expect(clean.width).toBe(DEFAULT_PREFS.width);
-    expect(clean.theme).toBe(DEFAULT_PREFS.theme);
     expect(clean.notifications).toBe(true);
     expect(Object.keys(clean).sort()).toEqual(Object.keys(DEFAULT_PREFS).sort());
+  });
+
+  test("ask where to save is on by default and only an explicit no turns it off", () => {
+    expect(DEFAULT_PREFS.saveAs).toBe(true);
+    expect(sanitizePrefs({}).saveAs).toBe(true);
+    expect(sanitizePrefs({ saveAs: true }).saveAs).toBe(true);
+    expect(sanitizePrefs({ saveAs: false }).saveAs).toBe(false);
   });
 
   test("picker timeout is off by default", () => {
@@ -71,9 +77,9 @@ describe("settings storage", () => {
 
   test("save then load round-trips and stores only the prefs key", async () => {
     const area = new MemoryArea();
-    await savePrefs(area, { ...DEFAULT_PREFS, width: 1280, height: 720, dpr: 1.5, format: "jpeg", quality: 80, theme: "dark" });
+    await savePrefs(area, { ...DEFAULT_PREFS, width: 1280, height: 720, dpr: 1.5, format: "jpeg", quality: 80 });
     expect(Object.keys(area.data)).toEqual([PREFS_KEY]);
-    expect(await loadPrefs(area)).toMatchObject({ width: 1280, height: 720, dpr: 1.5, format: "jpeg", quality: 80, theme: "dark" });
+    expect(await loadPrefs(area)).toMatchObject({ width: 1280, height: 720, dpr: 1.5, format: "jpeg", quality: 80 });
   });
 
   test("reset restores the defaults and clears saved sizes", async () => {

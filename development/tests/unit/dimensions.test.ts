@@ -128,7 +128,6 @@ describe("allowedDprs and validateRequest", () => {
     const result = validateCaptureOptions({
       ...baseOptions,
       delay: "5",
-      darkMode: true,
       hideFixed: true,
       saveAs: true,
       copyToClipboard: true,
@@ -138,7 +137,6 @@ describe("allowedDprs and validateRequest", () => {
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.value.delay).toBe(5);
-      expect(result.value.darkMode).toBe(true);
       expect(result.value.hideFixed).toBe(true);
       expect(result.value.saveAs).toBe(true);
       expect(result.value.copyToClipboard).toBe(true);
@@ -147,18 +145,15 @@ describe("allowedDprs and validateRequest", () => {
     }
   });
 
-  test("theme and overlay motion are validated and default sensibly", () => {
-    const dark = validateCaptureOptions({ ...baseOptions, theme: "dark", overlayMotion: true });
-    expect(dark.ok && dark.value.theme).toBe("dark");
-    expect(dark.ok && dark.value.overlayMotion).toBe(true);
+  test("overlay motion is validated and defaults sensibly", () => {
+    const on = validateCaptureOptions({ ...baseOptions, overlayMotion: true });
+    expect(on.ok && on.value.overlayMotion).toBe(true);
 
-    const off = validateCaptureOptions({ ...baseOptions, theme: "light", overlayMotion: false });
-    expect(off.ok && off.value.theme).toBe("light");
+    const off = validateCaptureOptions({ ...baseOptions, overlayMotion: false });
     expect(off.ok && off.value.overlayMotion).toBe(false);
 
-    // Any unexpected theme string is treated as light; a missing motion flag keeps animations on.
-    const fallback = validateCaptureOptions({ ...baseOptions, theme: "neon" });
-    expect(fallback.ok && fallback.value.theme).toBe("light");
+    // A missing motion flag keeps animations on.
+    const fallback = validateCaptureOptions({ ...baseOptions });
     expect(fallback.ok && fallback.value.overlayMotion).toBe(true);
   });
 

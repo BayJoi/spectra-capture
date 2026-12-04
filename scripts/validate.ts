@@ -8,7 +8,7 @@ import { existsSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { extname, join } from "node:path";
 
-const PERMISSIONS = new Set(["activeTab", "debugger", "downloads", "offscreen", "storage", "notifications", "tabs", "clipboardWrite"]);
+const PERMISSIONS = new Set(["activeTab", "debugger", "downloads", "fontSettings", "offscreen", "storage", "notifications", "tabs", "clipboardWrite"]);
 
 const FORBIDDEN_MANIFEST_KEYS = [
   "host_permissions",
@@ -19,9 +19,19 @@ const FORBIDDEN_MANIFEST_KEYS = [
   "optional_permissions",
 ];
 
+/** The manifest fields this validator reads. Everything else in the file is ignored. */
+interface Manifest {
+  manifest_version?: number;
+  permissions?: string[];
+  background?: { service_worker?: string; scripts?: string[] };
+  action?: { default_popup?: string; default_icon?: Record<string, string> };
+  icons?: Record<string, string>;
+  content_security_policy?: { extension_pages?: string };
+}
+
 export async function validateDist(dist: string): Promise<string[]> {
   const problems: string[] = [];
-  const manifest = JSON.parse(await readFile(join(dist, "manifest.json"), "utf8")) as Record<string, any>;
+  const manifest = JSON.parse(await readFile(join(dist, "manifest.json"), "utf8")) as Manifest;
 
   if (manifest.manifest_version !== 3) problems.push("manifest_version must be 3");
   for (const permission of manifest.permissions ?? []) {
@@ -54,7 +64,7 @@ export async function validateDist(dist: string): Promise<string[]> {
     }
   }
 
-  for (const cssFile of ["tokens.css", "button.css", "motion.css", "popup.css", "help.css"]) {
+  for (const cssFile of ["tokens.css", "button.css", "dropdown.css", "motion.css", "popup.css", "help.css", "copy.css", "annotate.css"]) {
     const css = join(dist, cssFile);
     if (!existsSync(css)) continue;
     for (const m of (await readFile(css, "utf8")).matchAll(/url\("([^"]+)"\)/g)) {

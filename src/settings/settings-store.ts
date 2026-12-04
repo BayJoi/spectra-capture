@@ -1,5 +1,5 @@
 import type { KeyValueArea } from "../shared/kv";
-import { isDelay, isDpr, type CaptureMode, type Dpr, type Prefs, type Theme } from "../shared/types";
+import { isDelay, isDpr, type CaptureMode, type Dpr, type Prefs } from "../shared/types";
 import { LIMITS, parseIntStrict } from "../validation/dimensions";
 import { isRatioId, FREE } from "../validation/ratios";
 import { MAX_SAVED_SIZES, sanitizePreset } from "./presets";
@@ -15,13 +15,12 @@ export const DEFAULT_PREFS: Prefs = {
   quality: LIMITS.defaultQuality,
   warmUp: false,
   ratio: FREE,
-  theme: "light",
   motion: true,
   savedSizes: [],
   delay: 0,
-  darkMode: false,
   hideFixed: false,
-  saveAs: false,
+  /** On by default: a capture should ask where it goes instead of dropping into Downloads unseen. */
+  saveAs: true,
   copyToClipboard: false,
   annotate: false,
   notifications: true,
@@ -57,13 +56,13 @@ export function sanitizePrefs(raw: unknown): Prefs {
     quality: quality.ok ? quality.value : DEFAULT_PREFS.quality,
     warmUp: r.warmUp === true,
     ratio: isRatioId(r.ratio) ? r.ratio : FREE,
-    theme: (r.theme === "dark" ? "dark" : "light") as Theme,
     motion: r.motion !== false,
-    savedSizes: savedSizes.slice(-MAX_SAVED_SIZES),
+    savedSizes,
     delay: typeof r.delay === "number" && isDelay(r.delay) ? r.delay : 0,
-    darkMode: r.darkMode === true,
     hideFixed: r.hideFixed === true,
-    saveAs: r.saveAs === true,
+    // Absent (fresh install or older storage) means on, matching DEFAULT_PREFS; only an explicit
+    // false turns the prompt off, so an existing choice is never silently reversed.
+    saveAs: r.saveAs !== false,
     copyToClipboard: r.copyToClipboard === true,
     annotate: r.annotate === true,
     notifications: r.notifications !== false,

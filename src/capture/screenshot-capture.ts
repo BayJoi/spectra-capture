@@ -3,7 +3,8 @@ import { CaptureError } from "../shared/errors";
 import type { ImageFormat, Region } from "../shared/types";
 import type { CommandSender } from "./debugger-session";
 
-function requireData(response: { data?: unknown } | undefined): string {
+/** Page.captureScreenshot returns RAW base64. An empty payload is a failed capture, not a blank file. */
+export function requireScreenshotData(response: { data?: unknown } | undefined): string {
   if (!response || typeof response.data !== "string" || response.data.length === 0) {
     throw new CaptureError("IMAGE_INVALID", en.notes.emptyImage);
   }
@@ -17,7 +18,7 @@ function screenshotParams(format: ImageFormat, quality: number): Record<string, 
 
 /** The visible viewport only, at the emulated size. */
 export async function captureViewport(cdp: CommandSender, format: ImageFormat, quality: number): Promise<string> {
-  return requireData(
+  return requireScreenshotData(
     await cdp.send<{ data?: unknown }>("Page.captureScreenshot", {
       ...screenshotParams(format, quality),
       captureBeyondViewport: false,
@@ -32,7 +33,7 @@ export async function captureRegion(
   format: ImageFormat,
   quality: number,
 ): Promise<string> {
-  return requireData(
+  return requireScreenshotData(
     await cdp.send<{ data?: unknown }>("Page.captureScreenshot", {
       ...screenshotParams(format, quality),
       captureBeyondViewport: true,
@@ -52,7 +53,7 @@ export async function captureFullPage(
   format: ImageFormat,
   quality: number,
 ): Promise<string> {
-  return requireData(
+  return requireScreenshotData(
     await cdp.send<{ data?: unknown }>("Page.captureScreenshot", {
       ...screenshotParams(format, quality),
       captureBeyondViewport: true,

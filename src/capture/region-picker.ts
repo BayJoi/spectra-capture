@@ -1,12 +1,12 @@
 import { CaptureError } from "../shared/errors";
-import type { Region, Theme } from "../shared/types";
+import type { Region } from "../shared/types";
 import type { CommandSender } from "./debugger-session";
+import { HOVER_TRACK_SNIPPET } from "./hover-state";
 
 export type PickKind = "region" | "element";
 
 /** Style for the injected overlay. Both fields come from validated prefs, never from the page. */
 export interface PickStyle {
-  theme: Theme;
   motion: boolean;
 }
 
@@ -38,19 +38,14 @@ function toDocument(rect: ViewportRect, offset: { x: number; y: number }): Regio
 }
 
 /**
- * Fixed palette constants for the injected overlay, mirroring the extension's light/dark tokens.
+ * Fixed palette constants for the injected overlay, mirroring the extension's light tokens.
  * Only these fixed values (and booleans) are interpolated into the expression — never page data.
  */
 function overlayConstants(style: PickStyle): string {
-  const palette = style.theme === "dark"
-    ? {
-        veil: "rgba(8,6,4,0.42)", accent: "#e0543d", fill: "rgba(224,84,61,0.05)",
-        tick: "#0f0d0b", shadow: "4px 4px 0 #ece4d2", flash: "rgba(224,84,61,0.16)",
-      }
-    : {
-        veil: "rgba(20,16,12,0.34)", accent: "#c2402b", fill: "rgba(194,64,43,0.04)",
-        tick: "#f7f2e6", shadow: "4px 4px 0 #2e2118", flash: "rgba(194,64,43,0.12)",
-      };
+  const palette = {
+    veil: "rgba(20,16,12,0.34)", accent: "#c2402b", fill: "rgba(194,64,43,0.04)",
+    tick: "#f7f2e6", shadow: "4px 4px 0 #2e2118", flash: "rgba(194,64,43,0.12)",
+  };
   // Soft, no overshoot: a selection frame should land, not bounce or stretch.
   return `const C = ${JSON.stringify(palette)}; const MOTION = ${style.motion ? "true" : "false"}; const EASE = 'cubic-bezier(.2,.8,.2,1)';`;
 }
@@ -59,7 +54,8 @@ function overlayConstants(style: PickStyle): string {
  * Shared corner brackets and motion. The old full-width scan line and animated box-shadow are gone:
  * the line read as a stray divider and animating shadows repaints the page. One smooth alternate
  * opacity pulse drives all four brackets together; a small accent square traces the whole perimeter.
- * Both animations touch only opacity/transform, so they stay on the compositor.
+ * The bracket pulse is opacity-only (composited); the small runner uses left/top so its path can
+ * follow the box size — one cheap 12px element, not a full-width repaint.
  */
 const CORNER_TICKS = `
   // All four brackets share one layer so a single smooth opacity animation pulses them together.
@@ -129,10 +125,56 @@ const CORNER_TICKS = `
   };
 `;
 
-/** Area picker overlay: hard drop shadow, corner brackets and an opacity settle, all theme-matched. */
+/**
+ * Overlay lifecycle shared by both pickers: stop listening, drop the injected nodes, restore the
+ * cursor and always settle the page promise. `extraOnSuccess` runs during the success settle only.
+ */
+function pickerLifecycle(extraOnSuccess = ""): string {
+  return `
+  let settled = false, finishTimer = 0;
+  const stopInput = () => {
+    window.removeEventListener("pointerdown", down, true);
+    window.removeEventListener("pointermove", move, true);
+    window.removeEventListener("pointerup", up, true);
+    window.removeEventListener("keydown", key, true);
+    window.removeEventListener("pointermove", spectraNoteHover, true);
+  };
+  const finalize = (out) => {
+    if (settled) return;
+    settled = true;
+    if (finishTimer) clearTimeout(finishTimer);
+    clearTimeout(spectraHoverTimer);
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    stopInput();
+    anims.forEach((a) => { try { a.cancel(); } catch (e) {} });
+    root.remove();
+    if (!out) spectraClearPickerHover();
+    document.documentElement.style.cursor = oldCursor;
+    delete window.__spectraPickerRelease;
+    // Always settle the page promise: an external cleanup while picking must abort the job,
+    // not leave Runtime.evaluate(awaitPromise) hanging until the CDP timeout.
+    resolve(out);
+  };
+  const clear = () => finalize(null);
+  // On success, stop input first, then play the settle and a short fade before finalizing.
+  const done = (out) => {
+    if (settled) return;
+    stopInput();
+    if (out && MOTION) {
+      settle();
+      ${extraOnSuccess}
+      root.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 190, easing: "ease-in" });
+      finishTimer = setTimeout(() => finalize(out), 210);
+    } else finalize(out);
+  };`;
+}
+
+/** Area picker overlay: hard drop shadow, corner brackets and an opacity settle. */
 export function regionOverlayExpression(style: PickStyle): string {
   return `new Promise((resolve) => {
   ${overlayConstants(style)}
+  ${HOVER_TRACK_SNIPPET}
   const root = document.createElement("div");
   root.setAttribute("data-spectra-picker", "1");
   const s = root.style;
@@ -157,39 +199,7 @@ export function regionOverlayExpression(style: PickStyle): string {
   document.documentElement.appendChild(root);
   if (MOTION) root.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: EASE });
   let sx = 0, sy = 0, lastX = 0, lastY = 0, active = false, raf = 0;
-  let settled = false, finishTimer = 0;
-  const stopInput = () => {
-    window.removeEventListener("pointerdown", down, true);
-    window.removeEventListener("pointermove", move, true);
-    window.removeEventListener("pointerup", up, true);
-    window.removeEventListener("keydown", key, true);
-  };
-  const finalize = (r) => {
-    if (settled) return;
-    settled = true;
-    if (finishTimer) clearTimeout(finishTimer);
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
-    stopInput();
-    anims.forEach((a) => { try { a.cancel(); } catch (e) {} });
-    root.remove();
-    document.documentElement.style.cursor = oldCursor;
-    delete window.__spectraPickerRelease;
-    // Always settle the page promise: an external cleanup while picking must abort the job,
-    // not leave Runtime.evaluate(awaitPromise) hanging until the CDP timeout.
-    resolve(r);
-  };
-  const clear = () => finalize(null);
-  // On success, stop input first, then play the settle and a short fade before finalizing.
-  const done = (r) => {
-    if (settled) return;
-    stopInput();
-    if (r && MOTION) {
-      settle();
-      root.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 190, easing: "ease-in" });
-      finishTimer = setTimeout(() => finalize(r), 210);
-    } else finalize(r);
-  };
+  ${pickerLifecycle()}
   const paint = () => {
     raf = 0;
     if (!active) return;
@@ -213,6 +223,7 @@ export function regionOverlayExpression(style: PickStyle): string {
   const down = (e) => {
     if (e.button !== 0) return;
     e.preventDefault(); e.stopPropagation();
+    spectraMarkHover();
     sx = e.clientX; sy = e.clientY; active = true;
     bs.display = "block";
     bs.left = sx + "px"; bs.top = sy + "px"; bs.width = "0px"; bs.height = "0px";
@@ -224,17 +235,19 @@ export function regionOverlayExpression(style: PickStyle): string {
   };
   window.__spectraPickerRelease = clear;
   window.addEventListener("pointerdown", down, true);
+  window.addEventListener("pointermove", spectraNoteHover, true);
   window.addEventListener("keydown", key, true);
 })`;
 }
 
 /**
  * Element picker overlay. A click snaps to the element under the pointer; the box morphs between
- * targets with a short settle and is theme-matched like Area.
+ * targets with a short settle like Area.
  */
 export function elementOverlayExpression(style: PickStyle): string {
   return `new Promise((resolve) => {
   ${overlayConstants(style)}
+  ${HOVER_TRACK_SNIPPET}
   const root = document.createElement("div");
   root.setAttribute("data-spectra-picker", "1");
   const s = root.style;
@@ -300,38 +313,9 @@ export function elementOverlayExpression(style: PickStyle): string {
   const down = (e) => {
     if (e.button !== 0) return;
     e.preventDefault(); e.stopPropagation();
+    spectraMarkHover();
   };
-  let settled = false, finishTimer = 0;
-  const stopInput = () => {
-    window.removeEventListener("pointerdown", down, true);
-    window.removeEventListener("pointermove", move, true);
-    window.removeEventListener("pointerup", up, true);
-    window.removeEventListener("keydown", key, true);
-  };
-  const finalize = (out) => {
-    if (settled) return;
-    settled = true;
-    if (finishTimer) clearTimeout(finishTimer);
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
-    stopInput();
-    anims.forEach((a) => { try { a.cancel(); } catch (e) {} });
-    root.remove();
-    document.documentElement.style.cursor = oldCursor;
-    delete window.__spectraPickerRelease;
-    resolve(out);
-  };
-  const clear = () => finalize(null);
-  const done = (out) => {
-    if (settled) return;
-    stopInput();
-    if (out && MOTION) {
-      settle();
-      ms.opacity = "0";
-      root.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 190, easing: "ease-in" });
-      finishTimer = setTimeout(() => finalize(out), 210);
-    } else finalize(out);
-  };
+  ${pickerLifecycle('ms.opacity = "0";')}
   const up = (e) => {
     if (e.button !== 0) return; // right/middle click must not finalize a pick
     done(current ? rectOut(current.getBoundingClientRect()) : null);
@@ -342,14 +326,15 @@ export function elementOverlayExpression(style: PickStyle): string {
   window.__spectraPickerRelease = clear;
   window.addEventListener("pointerdown", down, true);
   window.addEventListener("pointermove", move, true);
+  window.addEventListener("pointermove", spectraNoteHover, true);
   window.addEventListener("pointerup", up, true);
   window.addEventListener("keydown", key, true);
 })`;
 }
 
-/** Default expressions for docs/screenshots: light theme, animations on. */
-export const REGION_OVERLAY_EXPRESSION = regionOverlayExpression({ theme: "light", motion: true });
-export const ELEMENT_OVERLAY_EXPRESSION = elementOverlayExpression({ theme: "light", motion: true });
+/** Default expressions for docs/screenshots: animations on. */
+export const REGION_OVERLAY_EXPRESSION = regionOverlayExpression({ motion: true });
+export const ELEMENT_OVERLAY_EXPRESSION = elementOverlayExpression({ motion: true });
 
 async function injected(
   send: CommandSender,

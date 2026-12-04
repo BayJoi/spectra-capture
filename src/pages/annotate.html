@@ -1,114 +1,242 @@
 <!doctype html>
-<html lang="en" data-theme="light" data-motion="on">
+<html lang="en" data-motion="on">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Spectra Capture · Annotate</title>
     <link rel="stylesheet" href="tokens.css" />
     <link rel="stylesheet" href="button.css" />
+    <link rel="stylesheet" href="dropdown.css" />
     <link rel="stylesheet" href="annotate.css" />
     <link rel="stylesheet" href="motion.css" />
   </head>
   <body>
-    <main class="app" id="app" data-enter>
+    <main class="app" id="app" data-enter data-tool="select">
       <header class="masthead">
-        <span class="mark"><img src="brand/spectra-mark.svg" data-brand="spectra-mark" alt="" width="30" height="30" /></span>
+        <span class="mark"><img src="brand/spectra-mark.svg" alt="" width="30" height="30" /></span>
         <div class="heading">
           <h1 id="title">Annotate</h1>
           <p class="sub">Mark up the capture, then save it</p>
         </div>
-        <button type="button" class="theme-switch" id="theme-toggle" role="switch" aria-checked="false" aria-label="Switch to dark theme">
-          <span class="ts-opt">Light</span>
-          <span class="ts-opt">Dark</span>
-          <span class="ts-thumb" aria-hidden="true"></span>
-        </button>
+        <div class="mast-actions">
+          <button type="button" class="ghost icon-btn" id="undo" aria-label="Undo" title="Undo (Ctrl+Z)" disabled>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3L2 7l4 4" /><path d="M2 7h7a4 4 0 0 1 0 8" /></svg><span>Undo</span>
+          </button>
+          <button type="button" class="ghost icon-btn" id="redo" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3l4 4-4 4" /><path d="M14 7H7a4 4 0 0 0 0 8" /></svg><span>Redo</span>
+          </button>
+          <button type="button" class="ghost icon-btn" id="clear" aria-label="Clear all annotations" title="Clear all" disabled>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M6 4V2h4v2M4 4l1 10h6l1-10" /></svg><span>Clear</span>
+          </button>
+          <button type="button" class="primary icon-btn" id="save" aria-label="Save annotated image" title="Save (Enter)" disabled>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h9l3 3v9H2z" /><path d="M5 2v5h6V2M5 14V9h6v5" /></svg><span>Save</span>
+          </button>
+        </div>
       </header>
 
-      <section class="toolbar" aria-label="Annotation tools">
-        <div class="tool-group" role="group" aria-label="Drawing tools">
-          <button type="button" class="tool" data-tool="select" aria-pressed="true" aria-label="Select" title="Select">
-            <span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2l9 6-4 1-2 4z" /></svg></span>
-            <span class="tool-label">Select</span>
-          </button>
-          <button type="button" class="tool" data-tool="pen" aria-pressed="false" aria-label="Pen" title="Pen">
-            <span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 14l1-4 8-8 3 3-8 8z" /><path d="M10 4l3 3" /></svg></span>
-            <span class="tool-label">Pen</span>
-          </button>
-          <button type="button" class="tool" data-tool="arrow" aria-pressed="false" aria-label="Arrow" title="Arrow">
-            <span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 14L13 3M8 3h5v5" /></svg></span>
-            <span class="tool-label">Arrow</span>
-          </button>
-          <button type="button" class="tool" data-tool="rect" aria-pressed="false" aria-label="Rectangle" title="Rectangle">
-            <span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" /></svg></span>
-            <span class="tool-label">Rect</span>
-          </button>
-          <button type="button" class="tool" data-tool="ellipse" aria-pressed="false" aria-label="Ellipse" title="Ellipse">
-            <span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="8" rx="5.5" ry="4" /></svg></span>
-            <span class="tool-label">Ellipse</span>
-          </button>
-          <button type="button" class="tool" data-tool="highlight" aria-pressed="false" aria-label="Highlight" title="Highlight">
-            <span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 12l7-9 3 2-7 9z" /><path d="M2 14h12" /></svg></span>
-            <span class="tool-label">Highlight</span>
-          </button>
-          <button type="button" class="tool" data-tool="blur" aria-pressed="false" aria-label="Blur and redact" title="Blur / redact">
-            <span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" /><path d="M4 6h8M4 9h5" /></svg></span>
-            <span class="tool-label">Blur</span>
-          </button>
-          <button type="button" class="tool" data-tool="text" aria-pressed="false" aria-label="Text" title="Text">
-            <span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3h10M8 3v10M5 13h6" /></svg></span>
-            <span class="tool-label">Text</span>
-          </button>
-        </div>
-
-        <span class="divider" aria-hidden="true"></span>
-
-        <div class="ctl-group">
-          <label class="stroke-control" for="stroke">
-            <span class="ctl-label">Width</span>
-            <input type="range" id="stroke" min="1" max="24" value="3" />
-            <output id="stroke-out" for="stroke">3 px</output>
-          </label>
-          <div class="swatches" role="group" aria-label="Stroke colour">
-            <button type="button" class="swatch" data-swatch="ink" aria-label="Ink colour" aria-pressed="true" title="Ink"></button>
-            <button type="button" class="swatch" data-swatch="vermilion" aria-label="Vermilion colour" aria-pressed="false" title="Vermilion"></button>
-            <button type="button" class="swatch" data-swatch="indigo" aria-label="Indigo colour" aria-pressed="false" title="Indigo"></button>
-            <button type="button" class="swatch" data-swatch="white" aria-label="White colour" aria-pressed="false" title="White"></button>
-            <button type="button" class="swatch" data-swatch="black" aria-label="Black colour" aria-pressed="false" title="Black"></button>
-            <button type="button" class="swatch" data-swatch="highlight" aria-label="Yellow highlight colour" aria-pressed="false" title="Highlight"></button>
+      <div class="editor-body">
+        <section class="editor-main">
+          <div class="toolbar" aria-label="Annotation tools">
+            <div class="tool-tabs" id="tool-tabs" role="tablist" aria-label="Tool groups">
+              <span class="thumb" aria-hidden="true"></span>
+              <button type="button" class="tool-tab" data-pane="tools" role="tab" aria-selected="true" aria-controls="pane-tools" id="tab-tools">Tools</button>
+              <button type="button" class="tool-tab" data-pane="effects" role="tab" aria-selected="false" aria-controls="pane-effects" id="tab-effects" tabindex="-1">Effects</button>
+            </div>
+            <div class="tool-group" id="pane-tools" data-pane-panel="tools" role="tabpanel" aria-labelledby="tab-tools">
+              <button type="button" class="tool" data-tool="select" aria-pressed="true" aria-label="Select" title="Select (1)"><span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2l9 6-4 1-2 4z" /></svg></span><span class="tool-label">Select</span></button>
+              <button type="button" class="tool" data-tool="pen" aria-pressed="false" aria-label="Pen" title="Pen (2)"><span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 14l1-4 8-8 3 3-8 8z" /><path d="M10 4l3 3" /></svg></span><span class="tool-label">Pen</span></button>
+              <button type="button" class="tool" data-tool="line" aria-pressed="false" aria-label="Straight line" title="Line (3)"><span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 13L14 3" /></svg></span><span class="tool-label">Line</span></button>
+              <button type="button" class="tool" data-tool="arrow" aria-pressed="false" aria-label="Arrow" title="Arrow (4)"><span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 14L13 3M8 3h5v5" /></svg></span><span class="tool-label">Arrow</span></button>
+              <button type="button" class="tool" data-tool="rect" aria-pressed="false" aria-label="Rectangle" title="Rectangle (5)"><span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" /></svg></span><span class="tool-label">Rect</span></button>
+              <button type="button" class="tool" data-tool="ellipse" aria-pressed="false" aria-label="Ellipse" title="Ellipse (6)"><span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="8" rx="5.5" ry="4" /></svg></span><span class="tool-label">Ellipse</span></button>
+              <button type="button" class="tool" data-tool="highlight" aria-pressed="false" aria-label="Highlight" title="Highlight (7)"><span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 12l7-9 3 2-7 9z" /><path d="M2 14h12" /></svg></span><span class="tool-label">Highlight</span></button>
+              <button type="button" class="tool" data-tool="text" aria-pressed="false" aria-label="Text" title="Text (T)"><span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3h10M8 3v10M5 13h6" /></svg></span><span class="tool-label">Text</span></button>
+              <button type="button" class="tool" data-tool="eraser" aria-pressed="false" aria-label="Eraser" title="Eraser (E)"><span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 13L2 9l7-7 5 5-5 5H6z" /><path d="M6 13h8" /></svg></span><span class="tool-label">Erase</span></button>
+            </div>
+            <div class="tool-group" id="pane-effects" data-pane-panel="effects" role="tabpanel" aria-labelledby="tab-effects" hidden>
+              <button type="button" class="tool" data-tool="blur" aria-pressed="false" aria-label="Blur and redact" title="Blur (8)"><span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" /><path d="M4 6h8M4 9h5" /></svg></span><span class="tool-label">Blur</span></button>
+              <button type="button" class="tool" data-tool="pixelate" aria-pressed="false" aria-label="Pixelate and redact" title="Pixelate (9)"><span class="tool-icon"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h4v4H2zM10 2h4v4h-4zM6 6h4v4H6zM2 10h4v4H2zM10 10h4v4h-4z" /></svg></span><span class="tool-label">Pixelate</span></button>
+            </div>
           </div>
-        </div>
 
-        <span class="divider" aria-hidden="true"></span>
+          <section class="stage" id="stage" aria-label="Annotation canvas">
+            <div class="canvas-wrap" id="canvas-wrap">
+              <canvas id="canvas" aria-label="Screenshot annotation area"></canvas>
+              <canvas class="ruler ruler-h" id="ruler-h" aria-hidden="true"></canvas>
+              <canvas class="ruler ruler-v" id="ruler-v" aria-hidden="true"></canvas>
+              <div class="snap-guides" id="snap-guides" aria-hidden="true" hidden><i class="guide-v"></i><i class="guide-h"></i></div>
+              <div class="sel-overlay" id="sel-overlay" aria-hidden="true" hidden>
+                <div class="sel-frame" id="sel-frame">
+                  <i class="sel-tick nw"></i><i class="sel-tick ne"></i><i class="sel-tick sw"></i><i class="sel-tick se"></i>
+                  <i class="sel-handle nw" data-corner="nw"></i><i class="sel-handle ne" data-corner="ne"></i>
+                  <i class="sel-handle sw" data-corner="sw"></i><i class="sel-handle se" data-corner="se"></i>
+                </div>
+                <span class="sel-size" id="sel-size"></span>
+              </div>
+            </div>
+          </section>
 
-        <div class="action-group">
-          <button type="button" class="ghost icon-btn" id="undo" aria-label="Undo" title="Undo (Ctrl+Z)">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3L2 7l4 4" /><path d="M2 7h7a4 4 0 0 1 0 8" /></svg>
-            <span>Undo</span>
-          </button>
-          <button type="button" class="ghost icon-btn" id="clear" aria-label="Clear all annotations" title="Clear all">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M6 4V2h4v2M4 4l1 10h6l1-10" /></svg>
-            <span>Clear</span>
-          </button>
-          <button type="button" class="primary icon-btn" id="save" aria-label="Save annotated image" title="Save (Enter)">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h9l3 3v9H2z" /><path d="M5 2v5h6V2M5 14V9h6v5" /></svg>
-            <span>Save</span>
-          </button>
-        </div>
-      </section>
+          <footer class="footbar">
+            <p class="dims" id="dims">Loading…</p>
+            <p class="status" id="status"><svg class="tick" viewBox="0 0 16 16" aria-hidden="true"><polyline points="2,8.5 6,12.5 14,3.5" /></svg><span id="status-text">Ready</span></p>
+            <label class="keep-open"><input type="checkbox" id="keep-open" /> Keep editor open</label>
+            <label class="keep-open one-shot-toggle" title="After a shape or text is finished, switch back to Select"><input type="checkbox" id="one-shot" checked /> One-shot tools</label>
+            <label class="keep-open" title="Keep quick pen, highlight and erase strokes on one layer; off gives every stroke its own layer"><input type="checkbox" id="merge-strokes" checked /> Merge strokes</label>
+            <label class="keep-open guides-toggle" title="Rulers along the capture edges and snapping to edges and centres"><input type="checkbox" id="guides-on" checked /> Guides</label>
+            <div class="zoom" role="group" aria-label="Canvas zoom">
+              <button type="button" class="ctl icon" id="zoom-out" aria-label="Zoom out" title="Zoom out (−)">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10" /></svg>
+              </button>
+              <button type="button" class="ctl zoom-fit" id="zoom-fit" title="Fit to window (0)">Fit</button>
+              <output id="zoom-level" aria-label="Zoom level">100%</output>
+              <button type="button" class="ctl icon" id="zoom-in" aria-label="Zoom in" title="Zoom in (+)">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M8 3v10" /></svg>
+              </button>
+            </div>
+            <p class="keys">1–9/T/E tools · 0 fit · Ctrl+Z undo · Ctrl+Shift+Z redo · Del delete · Esc select · Enter save</p>
+            <span class="sr-only" id="status-live" role="status" aria-live="polite"></span>
+          </footer>
+        </section>
 
-      <section class="stage" id="stage" aria-label="Annotation canvas">
-        <canvas id="canvas" aria-label="Screenshot annotation area"></canvas>
-      </section>
+        <aside class="inspector" id="inspector" aria-label="Properties">
+          <div class="insp-head"><span id="insp-title">TOOL OPTIONS</span><span id="insp-kind">select tool</span></div>
+          <p class="insp-empty" id="insp-empty" hidden>Select a mark on the image to edit it.</p>
 
-      <footer class="footbar">
-        <p class="dims" id="dims">Loading…</p>
-        <p class="status" id="status">
-          <svg class="tick" viewBox="0 0 16 16" aria-hidden="true"><polyline points="2,8.5 6,12.5 14,3.5" /></svg>
-          <span id="status-text">Ready</span>
-        </p>
-        <p class="keys">Ctrl+Z undo · Esc select · Enter save</p>
-        <span class="sr-only" id="status-live" role="status" aria-live="polite"></span>
-      </footer>
+          <section class="insp-section" id="ctrl-presets">
+            <h3>PRESETS</h3>
+            <div class="preset-row" id="preset-row" role="group" aria-label="Style presets"></div>
+            <div class="preset-save" id="preset-save-row">
+              <label class="sr-only" for="preset-name">Preset name</label>
+              <input type="text" id="preset-name" maxlength="24" spellcheck="false" placeholder="Name this style" />
+              <button type="button" class="preset-add" id="preset-save">Save</button>
+            </div>
+          </section>
+
+          <section class="insp-section" id="ctrl-look">
+            <h3>MARK STYLE</h3>
+            <div class="field-row"><span>LOOK</span><div class="segment" id="look-seg" role="group" aria-label="Mark style"></div></div>
+            <p class="field-hint">Overlay draws the picker's vermilion frame, brackets and shadow. Dim is set below.</p>
+          </section>
+
+          <section class="insp-section" id="ctrl-dim">
+            <h3>DIM</h3>
+            <div class="field-row"><span>AREA</span><div class="segment" id="dim-seg" role="group" aria-label="Dim area"></div></div>
+            <label class="slider-row"><span>AMOUNT</span><input type="range" id="dim" class="sc-range" min="0" max="100" value="34" /><output id="dim-out">34%</output></label>
+            <div class="color-row dim-colour">
+              <button type="button" class="color-well" id="dim-well" aria-label="Open dim colour picker" aria-haspopup="dialog" aria-expanded="false" title="Open the colour picker"></button>
+              <label class="hex-field"><span class="sr-only">Dim hex colour</span><input type="text" id="dim-hex" maxlength="9" spellcheck="false" value="#14100c" /></label>
+            </div>
+            <p class="field-hint">Outside dims the capture around the shape; inside dims only its own area. Dim paints at this layer, so marks above it stay bright.</p>
+          </section>
+
+          <section class="insp-section" id="ctrl-stroke">
+            <h3>STROKE COLOUR</h3>
+            <div class="color-row">
+              <button type="button" class="color-well" id="stroke-well" aria-label="Open stroke colour picker" aria-haspopup="dialog" aria-expanded="false" title="Open the colour picker"></button>
+              <label class="hex-field"><span class="sr-only">Stroke hex colour</span><input type="text" id="stroke-hex" maxlength="9" spellcheck="false" value="#c2402b" /></label>
+              <button type="button" class="ctl icon" id="eyedrop" aria-label="Pick a colour from the image" title="Pick from image">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 2l4 4-8 8H2v-4z" /><path d="M8 4l4 4" /></svg>
+              </button>
+            </div>
+            <p class="field-hint">Click the colour block for the picker, or type a hex value.</p>
+          </section>
+
+          <section class="insp-section" id="ctrl-width">
+            <h3 id="size-title">SIZE</h3>
+            <label class="slider-row"><span>VALUE</span><input type="range" id="width-range" class="sc-range" min="1" max="120" value="3" /><output id="width-out">3 px</output></label>
+          </section>
+
+          <section class="insp-section" id="ctrl-dash">
+            <h3>STROKE STYLE</h3>
+            <div class="field-row"><span>STYLE</span><div class="segment" id="dash-seg" role="group" aria-label="Stroke style"></div></div>
+          </section>
+
+          <section class="insp-section" id="ctrl-fill">
+            <h3>FILL</h3>
+            <div class="color-row">
+              <button type="button" class="color-well" id="fill-well" aria-label="Open fill colour picker" aria-haspopup="dialog" aria-expanded="false" title="Open the colour picker"></button>
+              <label class="hex-field"><span class="sr-only">Fill hex colour</span><input type="text" id="fill-hex" maxlength="9" spellcheck="false" value="transparent" /></label>
+              <button type="button" class="ctl icon" id="fill-clear" aria-label="Clear fill" title="No fill">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+              </button>
+            </div>
+          </section>
+
+          <section class="insp-section" id="ctrl-opacity">
+            <h3>APPEARANCE</h3>
+            <label class="slider-row"><span>OPACITY</span><input type="range" id="opacity" class="sc-range" min="5" max="100" value="100" /><output id="opacity-out">100%</output></label>
+          </section>
+
+          <section class="insp-section" id="ctrl-blend">
+            <h3>BLEND</h3>
+            <div class="select-wrap">
+              <button type="button" class="select-ctl" id="blend-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="blend-list"><span>BLEND</span><b id="blend-value">Normal</b><i aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg></i></button>
+              <ul class="dd-panel" id="blend-list" role="listbox" aria-label="Blend mode" hidden></ul>
+            </div>
+          </section>
+
+          <section class="insp-section" id="ctrl-heads">
+            <h3>ARROWHEADS</h3>
+            <div class="field-row"><span>END</span><div class="segment" id="head-end" role="group" aria-label="End arrowhead"></div></div>
+            <div class="field-row"><span>START</span><div class="segment" id="head-start" role="group" aria-label="Start arrowhead"></div></div>
+          </section>
+
+          <section class="insp-section" id="ctrl-size">
+            <h3>HEAD SIZE</h3>
+            <label class="slider-row"><span>SIZE</span><input type="range" id="head-size" class="sc-range" min="4" max="120" value="14" /><output id="head-size-out">14</output></label>
+          </section>
+
+          <section class="insp-section" id="ctrl-font">
+            <h3>TYPOGRAPHY</h3>
+            <div class="field-row font-row"><span>FONT</span>
+              <div class="font-picker">
+                <button type="button" class="select-ctl" id="font-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="font-panel"><span>FONT</span><b id="font-value">Sans</b><i aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg></i></button>
+                <div class="dd-panel font-panel" id="font-panel" hidden>
+                  <div class="font-panel-head">
+                    <label class="font-search"><span class="sr-only">Search fonts</span><input type="search" id="font-search" placeholder="Search fonts" autocomplete="off" spellcheck="false" /></label>
+                    <p class="font-sample" id="font-sample" aria-hidden="true">Aa · Quick brown fox</p>
+                  </div>
+                  <div class="font-options" id="font-options" role="listbox" aria-label="Font family"></div>
+                  <p class="font-note" id="font-note" hidden></p>
+                </div>
+              </div>
+            </div>
+            <div class="field-row"><span>WEIGHT</span><div class="segment" id="weight-seg" role="group" aria-label="Font weight"></div></div>
+            <div class="field-row"><span>ALIGN</span><div class="segment" id="align-seg" role="group" aria-label="Text alignment"></div></div>
+            <label class="slider-row"><span>SIZE</span><input type="range" id="font-size" class="sc-range" min="8" max="2400" value="24" /><output id="font-size-out">24</output></label>
+          </section>
+
+          <section class="insp-section" id="ctrl-shadow">
+            <h3>TEXT SHADOW</h3>
+            <label class="switch-row"><input type="checkbox" id="shadow-on" /> <span>Drop shadow</span></label>
+            <div id="shadow-controls">
+              <div class="field-row"><span>PRESET</span><div class="segment" id="shadow-preset" role="group" aria-label="Shadow preset"></div></div>
+              <label class="slider-row"><span>OFFSET X</span><input type="range" id="shadow-x" class="sc-range" min="-80" max="80" value="4" /><output id="shadow-x-out">4</output></label>
+              <label class="slider-row"><span>OFFSET Y</span><input type="range" id="shadow-y" class="sc-range" min="-80" max="80" value="4" /><output id="shadow-y-out">4</output></label>
+              <label class="slider-row"><span>BLUR</span><input type="range" id="shadow-blur" class="sc-range" min="0" max="60" value="0" /><output id="shadow-blur-out">0</output></label>
+              <label class="slider-row"><span>OPACITY</span><input type="range" id="shadow-opacity" class="sc-range" min="0" max="100" value="100" /><output id="shadow-opacity-out">100%</output></label>
+              <div class="color-row shadow-colour">
+                <button type="button" class="color-well" id="shadow-well" aria-label="Open shadow colour picker" aria-haspopup="dialog" aria-expanded="false" title="Open the colour picker"></button>
+                <label class="hex-field"><span class="sr-only">Shadow hex colour</span><input type="text" id="shadow-hex" maxlength="9" spellcheck="false" value="#2e2118" /></label>
+              </div>
+            </div>
+          </section>
+
+          <section class="insp-section layers-section">
+            <h3>LAYERS <span class="sel-count" id="sel-count">0</span></h3>
+            <div class="layer-tools">
+              <button type="button" class="ctl icon" id="layer-all" aria-label="Select all layers" title="Select all"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" /><path d="M5.5 5.5h5v5h-5z" /></svg></button>
+              <button type="button" class="ctl icon" id="layer-none" aria-label="Deselect all layers" title="Deselect all"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" stroke-dasharray="2 2" /></svg></button>
+              <button type="button" class="ctl icon" id="layer-invert" aria-label="Invert selection" title="Invert selection"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="8" height="8" /><rect x="6" y="6" width="8" height="8" stroke-dasharray="2 2" /></svg></button>
+              <button type="button" class="ctl icon" id="layer-up" aria-label="Move layer up" title="Move up"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M3 8l5-5 5 5" /></svg></button>
+              <button type="button" class="ctl icon" id="layer-down" aria-label="Move layer down" title="Move down"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8l5 5 5-5" /></svg></button>
+              <button type="button" class="ctl icon" id="layer-dup" aria-label="Duplicate layer" title="Duplicate"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="8" height="8" /><rect x="5.5" y="5.5" width="8" height="8" /></svg></button>
+              <button type="button" class="ctl icon" id="layer-del" aria-label="Delete layer" title="Delete"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg></button>
+            </div>
+            <div class="layer-list" id="layer-list" role="listbox" aria-multiselectable="true" aria-label="Layers"></div>
+          </section>
+        </aside>
+      </div>
     </main>
     <script type="module" src="annotate.js"></script>
   </body>

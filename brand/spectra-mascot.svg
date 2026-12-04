@@ -11,7 +11,7 @@
   <path d="M394 180 C408 120 402 70 382 58 C356 46 316 82 280 128 Z" fill="#d6ab7a"/>
   <path d="M370 150 C376 112 372 92 364 88 C348 96 326 118 308 140 Z" fill="#e7a58e"/>
 
-  <!-- the lens barrel: ends at the paws so no dark crescent shows beneath them -->
+  <!-- the lens barrel: ends at the paws so no shadow crescent shows beneath them -->
   <circle cx="256" cy="300" r="178" fill="#2e1c10"/>
 
   <!-- the ring of light: five colours, one arc each -->

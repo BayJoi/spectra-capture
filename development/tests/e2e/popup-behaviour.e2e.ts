@@ -1,7 +1,7 @@
 /**
  * REAL-BROWSER TEST of the popup's behaviour. It clicks and types in the real popup page, using
  * a stand-in for chrome.storage and chrome.runtime. It checks presets, locked aspect ratios,
- * density limits, validation, the theme switch, motion, and what would be sent to the worker.
+ * density limits, validation, motion, and what would be sent to the worker.
  *
  *   CHROME_PATH="/path/to/chromium" bun run e2e
  */
@@ -35,7 +35,12 @@ const stub = `(() => {
   window.chrome = {
     storage: { local: make({ prefs: ${JSON.stringify(DEFAULT_PREFS)} }), session: make({}), onChanged: { addListener() {} } },
     runtime: { onMessage: { addListener() {} }, sendMessage: async (message) => { window.__sent.push(message); return { ok: true, jobId: "test" }; }, getURL: (p) => p },
-    tabs: { create() {} },
+    tabs: {
+      create() {},
+      query: async () => [{ id: 1, url: "https://example.com/" }],
+      getZoom: async () => 1,
+      setZoom: async () => undefined,
+    },
   };
 })();`;
 
@@ -127,13 +132,7 @@ await pause(300);
 const sent = await page<{ options: Record<string, unknown> } | null>(`return window.__sent[0] ? { options: window.__sent[0].options } : null;`);
 check("a valid capture sends 1440 × 900 at 2× to the worker", sent?.options.width === 1440 && sent?.options.height === 900 && sent?.options.dpr === 2, JSON.stringify(sent?.options ?? null));
 
-// 6. Theme switch and motion switch.
-const beforeTheme = await page<string>(`return document.documentElement.dataset.theme;`);
-await page(`document.getElementById('theme-toggle').click(); return {};`);
-await pause(700);
-const afterTheme = await page<{ theme: string; label: string }>(`return { theme: document.documentElement.dataset.theme, label: document.getElementById('theme-toggle').getAttribute('aria-checked') };`);
-check("theme button switches light to dark", beforeTheme === "light" && afterTheme.theme === "dark" && afterTheme.label === "true", `${beforeTheme} → ${afterTheme.theme}, switch aria-checked ${afterTheme.label}`);
-
+// 6. Motion switch.
 await page(`const m = document.getElementById('motion'); m.checked = false; m.dispatchEvent(new Event('change')); return {};`);
 const motion = await page<string>(`return document.documentElement.dataset.motion;`);
 check("turning motion off in Options sets data-motion=off", motion === "off", `data-motion=${motion}`);

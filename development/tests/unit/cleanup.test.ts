@@ -86,6 +86,13 @@ describe("classifyAttachError", () => {
     expect(err.message).not.toContain("private.example");
   });
 
+  test("file and extension targets are classified without their paths", () => {
+    const file = classifyAttachError(new Error("Cannot access file:///home/user/private.html"));
+    expect(file.code).toBe("LOCAL_FILE");
+    expect(file.message).not.toContain("private.html");
+    expect(classifyAttachError(new Error("Cannot attach to chrome-extension://abcd/page.html")).code).toBe("EXTENSION_PAGE");
+  });
+
   test("anything unknown becomes a generic attach failure", () => {
     expect(classifyAttachError(new Error("weird")).code).toBe("ATTACH_FAILED");
   });

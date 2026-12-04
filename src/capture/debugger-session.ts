@@ -9,8 +9,6 @@ export interface CdpTransport {
   send<T>(tabId: number, method: string, params?: Record<string, unknown>): Promise<T>;
   listTargets(): Promise<Array<{ tabId?: number; attached: boolean }>>;
   onDetach(listener: (tabId: number, reason: string) => void): () => void;
-  /** Optional for test doubles; the real transport forwards chrome.debugger.onEvent. */
-  onEvent?(listener: (tabId: number, method: string, params: Record<string, any>) => void): () => void;
 }
 
 export interface CommandSender {
@@ -27,6 +25,8 @@ export function classifyAttachError(err: unknown): CaptureError {
   const message = err instanceof Error ? err.message : String(err);
   if (/restricted by policy/i.test(message)) return new CaptureError("POLICY_BLOCKED");
   if (/already attached|another debugger/i.test(message)) return new CaptureError("DEBUGGER_BUSY");
+  if (/file:\/\//i.test(message)) return new CaptureError("LOCAL_FILE");
+  if (/chrome-extension:\/\//i.test(message)) return new CaptureError("EXTENSION_PAGE");
   if (/cannot access|chrome:\/\/|not allowed/i.test(message)) return new CaptureError("RESTRICTED_URL");
   return new CaptureError("ATTACH_FAILED");
 }

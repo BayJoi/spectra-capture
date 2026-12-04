@@ -2,7 +2,7 @@ import { en } from "../i18n/en";
 import { DPR_OPTIONS, isDelay, isDpr, type CaptureMode, type CaptureOptions, type Dpr, type Region } from "../shared/types";
 
 /**
- * Limits. All values are PROVISIONAL until they are measured on real browsers.
+ * Output limits. They are enforced before and after capture rather than relying on browser caps.
  * Out-of-range input is refused with a reason. It is never clamped without telling the user.
  */
 export const LIMITS = {
@@ -98,16 +98,13 @@ export function validateCaptureOptions(input: unknown): Checked<CaptureOptions> 
   const quality = parseIntStrict(r.quality ?? LIMITS.defaultQuality, LIMITS.minQuality, LIMITS.maxQuality);
   if (!quality.ok) return { ok: false, fields: ["quality"], message: fieldMessage(ui.qualityShort, quality.reason) };
 
-  // Theme is a fixed allow-list and overlayMotion a boolean, so both are safe to pass to a CDP
-  // expression. Missing values keep the historical defaults (light theme, animations on).
-  const theme = r.theme === "dark" ? "dark" : "light";
+  // Only validated booleans are interpolated into the fixed CDP expression.
   const overlayMotion = r.overlayMotion !== false;
   const pickTimeout = r.pickTimeout === true;
 
   return {
     ok: true,
     value: {
-      theme,
       overlayMotion,
       pickTimeout,
       width: width.value,
@@ -119,7 +116,6 @@ export function validateCaptureOptions(input: unknown): Checked<CaptureOptions> 
       warmUp: r.warmUp === true,
       confirmLarge: r.confirmLarge === true,
       delay,
-      darkMode: r.darkMode === true,
       hideFixed: r.hideFixed === true,
       saveAs: r.saveAs === true,
       copyToClipboard: r.copyToClipboard === true,

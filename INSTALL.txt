@@ -1,4 +1,4 @@
-SPECTRA CAPTURE 0.7.1 - INSTALL GUIDE
+SPECTRA CAPTURE 0.8.0 - INSTALL GUIDE
 =====================================
 
 Spectra Capture is a free browser extension for Chromium browsers (Chrome, Edge,
@@ -15,7 +15,7 @@ CHOOSE ONE OF TWO WAYS TO INSTALL
 
 1) USER BUILD (RECOMMENDED - no tools needed)
    Always get the newest version from the latest-release link:
-       https://github.com/BayJoi/spectra-capture/releases/latest
+       the project's GitHub Releases page
    That page opens the newest release. Download the zip attached there,
    unzip it, and go straight to "LOAD IT IN YOUR BROWSER" below.
    The zip contains only the finished "dist" folder. No Bun, no coding tools
@@ -61,7 +61,7 @@ BUILD FROM SOURCE - USER BUILD (default)
 ----------------------------------------
 Open a terminal in the project folder (the folder that contains package.json):
 
-    git clone https://github.com/BayJoi/spectra-capture.git spectra-capture
+    git clone <repository URL> spectra-capture
     cd spectra-capture
     bun run build:user
 
@@ -92,8 +92,10 @@ Individual developer commands:
     bun test                 unit tests only
     bun run e2e:pw           real-browser message-flow check
     bun run e2e:pw:popup     popup UI, tabs, ARIA and live regions
-    bun run e2e:pw:guide     guide page, images, reveal and theme
+    bun run e2e:pw:guide     guide page, images and reveal
     bun run e2e:pw:picker    picker cleanup, motion and selection checks
+    bun run e2e:pw:hover     hover kept for Area/Element, Visible and Full page
+    bun run e2e:pw:annotate  annotation editor end to end
     bun run screenshots:pw   regenerate every screenshot (also updates dist/)
 
 PLAYWRIGHT - DO YOU NEED IT?
@@ -132,25 +134,35 @@ The steps are the same: Developer mode on, Load unpacked, select dist.
 TAKE YOUR FIRST PICTURE
 -----------------------
 1. Open a normal web page (address starts with http:// or https://). Local
-   development servers such as localhost and 127.0.1 work too.
-2. Click the Spectra Capture icon. The popup opens on page 1, SIZE.
+   development servers such as localhost and 127.0.0.1 work too.
+2. Click the Spectra Capture icon. The popup opens on page 1, SIZE. On the
+   first run the Monitor preset is selected at your screen's resolution;
+   afterwards your own saved size is always restored.
 3. Pick a preset, or type a width and height.
 4. On page 2 you can also choose Area (drag a rectangle) or Element
    (pick one button, card or section). Press CAPTURE, then choose on the page.
-5. On page 3, SETTINGS, you can set a delay, dark mode, hide sticky elements,
-   Save As, clipboard copy, annotation, save notifications and the picker
-   timeout (off by default, so picking never expires). Picker motion follows
-   the Motion switch on page 2.
+5. On page 3, SETTINGS, you can set a delay, hide sticky elements,
+   Save As (on by default, so every capture asks where it goes), clipboard
+   copy, annotation, save notifications and the picker timeout (off by
+   default, so picking never expires). Picker motion follows the Motion
+   switch on page 2.
+   With Annotate on, the capture opens in a new-tab editor. Pick a tool and
+   drag on the image. Select a mark to edit its colour, fill, width, dash,
+   opacity, blend mode, typography and text shadow (presets plus offsets,
+   blur, opacity and colour) in the right-hand inspector; Layers there let you
+   hide, lock, duplicate and reorder marks. Arrowheads are choosable. Delete
+   removes a mark, Ctrl+Z / Ctrl+Shift+Z undo and redo, and Save writes a PNG
+   with "-annotated" added. Number keys 1-9 switch tools; Escape returns to Select.
 6. A "debugging" banner appears for a moment. Leave it alone.
-7. Your browser's "ask where to save" setting is respected. A system
-   notification confirms the saved file unless you turned notifications off
-   on page 3.
-8. Your picture is in your Downloads folder (or where you chose to save it).
+7. Spectra Capture asks where to save unless you turned Save As off on page 3.
+   A system notification confirms the saved file unless you turned
+   notifications off too.
+8. Your picture is where you saved it (Downloads unless you chose a folder).
 
 The popup has four pages:
   1 SIZE    - preset, width/height, swap button, aspect ratio, viewfinder
   2 OUTPUT  - visible/full page/area/element, density, format, quality, options
-  3 SETTINGS- delay, dark mode, sticky elements, Save As, clipboard, annotate,
+  3 SETTINGS- delay, sticky elements, Save As (on), clipboard, annotate,
               notifications, picker timeout
   4 CONSOLE - every step and problem in plain words, with Copy and Clear
 
@@ -160,12 +172,28 @@ WHAT CAN BE CAPTURED
 Any http:// or https:// page works, including localhost, 127.0.0.1 and local
 network addresses. Browser internal pages (chrome://, the New Tab page,
 settings), extension pages, web stores and file:// pages cannot be captured.
+Local HTML files get an explicit error: put them on a local web server such as
+http://localhost first.
+
+Browser zoom (Ctrl + / Ctrl -) is not part of the capture's virtual viewport.
+If the tab is not at 100%, the popup shows a warning near CAPTURE. The capture
+temporarily sets zoom to 100%, uses your chosen width, height and density, then
+restores your original zoom (80% back to 80%) whether it succeeds or fails.
+The Reset zoom button changes the tab permanently if you want that.
+
+"Load lazy images by scrolling" works in Full page mode only, because that is
+the only mode whose image includes below-the-fold content. It scrolls the page
+in steps, waits briefly for in-flight images, then restores your original
+scroll position. It is ignored in Visible, Area and Element modes. It is off
+by default; enable it under Options on the Output page.
 
 
 IF SOMETHING GOES WRONG
 -----------------------
 - Capture does not start: the page must be http:// or https://. Browser pages,
-  web stores, extension pages and file:// pages cannot be captured.
+  web stores, extension pages and file:// pages cannot be captured. The popup
+  refuses these immediately, before the button shows "Capturing", and explains
+  why in the Console. Switch to a supported tab and click again.
 - "Another debugger is open": close DevTools on that tab and try again.
 - "A browser policy blocks this": your organisation restricts debugging.
 - Nothing happens: open page 4, CONSOLE, to see what the extension reported.

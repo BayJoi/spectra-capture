@@ -2,7 +2,6 @@ import type { ErrorCode } from "./errors";
 
 export type CaptureMode = "viewport" | "fullpage" | "region" | "element";
 export type ImageFormat = "png" | "jpeg";
-export type Theme = "light" | "dark";
 
 /** A rectangle in document CSS pixels, used by region/element capture. */
 export interface Region {
@@ -28,8 +27,6 @@ export function isDpr(value: number): value is Dpr {
 }
 
 export interface CaptureOptions {
-  /** Extension theme, passed to the picker so its overlay matches light/dark. Never page data. */
-  theme: Theme;
   /** Whether the picker may animate its overlay (user toggle AND global motion AND no reduced motion). */
   overlayMotion: boolean;
   /** Whether an area/element pick is cut off after 60 s. Off means it waits for the user. */
@@ -44,8 +41,6 @@ export interface CaptureOptions {
   confirmLarge: boolean;
   /** Delay in seconds before the capture begins. */
   delay: Delay;
-  /** Emulate the site's dark colour scheme during capture. */
-  darkMode: boolean;
   /** Hide position:fixed/sticky elements during capture. */
   hideFixed: boolean;
   /** Show the browser's Save As dialog. */
@@ -77,11 +72,9 @@ export interface Prefs {
   quality: number;
   warmUp: boolean;
   ratio: string;
-  theme: Theme;
   motion: boolean;
   savedSizes: SizePreset[];
   delay: Delay;
-  darkMode: boolean;
   hideFixed: boolean;
   saveAs: boolean;
   copyToClipboard: boolean;

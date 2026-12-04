@@ -4,7 +4,7 @@ Start at the [project README](../README.md). These documents go deeper.
 
 | Document | Purpose |
 | --- | --- |
-| [COMPATIBILITY.md](COMPATIBILITY.md) | Supported Chromium browsers, capture modes and limits. |
+| [COMPATIBILITY.md](COMPATIBILITY.md) | Supported Chromium browsers, supported pages, capture modes and limits. |
 | [SECURITY.md](SECURITY.md) | Permissions, trust boundaries, mitigations and residual risks. |
 | [TESTING.md](TESTING.md) | Commands, what actually ran, tooling constraints and untested areas. |
 | [DESIGN.md](DESIGN.md) | Palette, typography, custom controls, pages, motion and accessibility. |
@@ -18,11 +18,12 @@ Start at the [project README](../README.md). These documents go deeper.
 | Size page | [popup-size.png](screenshots/popup-size.png) |
 | Output page | [popup-output.png](screenshots/popup-output.png) |
 | Console page | [popup-console.png](screenshots/popup-console.png) |
-| Dark theme | [popup-dark.png](screenshots/popup-dark.png) |
 | Guide hero | [guide-hero.png](screenshots/guide-hero.png) |
 | Guide sections | [guide-sections.png](screenshots/guide-sections.png) |
 | Area selection | [area-selection.png](screenshots/area-selection.png) |
 | Element selection | [element-selection.png](screenshots/element-selection.png) |
+| Annotation editor | [annotate-editor.png](screenshots/annotate-editor.png) |
+| Editor tools and selection frame | [annotate-tools.png](screenshots/annotate-tools.png) |
 
 | Detail crop | File |
 | --- | --- |
@@ -34,8 +35,10 @@ Start at the [project README](../README.md). These documents go deeper.
 | Options checkboxes | [options-checkboxes.png](screenshots/options-checkboxes.png) |
 | Console tools | [console-tools.png](screenshots/console-tools.png) |
 | Capture button | [capture-button.png](screenshots/capture-button.png) |
-| Light theme switch | [theme-switch.png](screenshots/theme-switch.png) |
-| Dark theme switch | [theme-switch-dark.png](screenshots/theme-switch-dark.png) |
+| Annotate toggle | [annotate-toggle.png](screenshots/annotate-toggle.png) |
+| Settings page | [popup-settings.png](screenshots/popup-settings.png) |
+| Settings · bottom | [popup-settings-bottom.png](screenshots/popup-settings-bottom.png) |
+| Settings switches | [settings-list.png](screenshots/settings-list.png) |
 
 Screenshots are generated from the real built extension with `bun run screenshots:pw`. Control
 crops are captured at 3× device resolution with padding so they stay sharp and uncropped when the
@@ -51,4 +54,4 @@ Font details: [assets/fonts/README.md](../assets/fonts/README.md).
 
 All source code was written by AI assistants; see [Made with AI](../README.md#made-with-ai).
 
-All test and development tooling lives in [`development/tests/`](../development/tests/), not in the shipped extension.
+All test tooling and fixtures live in [`development/tests/`](../development/tests/) and the build scripts in [`scripts/`](../scripts/); neither ships in the extension.

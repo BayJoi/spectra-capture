@@ -49,14 +49,12 @@ void main() {
   gl_FragColor = vec4(col, 1.0);
 }`;
 
-/** Light: washi cream with a soft vermilion and gold flow. Dark: sumi ink with deep red and gold. */
+/** Mirrors the UI tokens so the shader sits behind the content instead of fighting it. */
 const PALETTE = {
   light: { bg: [0.984, 0.965, 0.918], c1: [0.937, 0.894, 0.812], c2: [0.93, 0.82, 0.73], c3: [0.91, 0.77, 0.52] },
-  dark: { bg: [0.106, 0.078, 0.051], c1: [0.165, 0.122, 0.082], c2: [0.26, 0.17, 0.13], c3: [0.33, 0.24, 0.13] },
 } as const;
 
 export interface Backdrop {
-  setDark(dark: boolean): void;
   setAnimated(animated: boolean): void;
 }
 
@@ -102,7 +100,6 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
   };
 
   const startedAt = performance.now();
-  let dark = false;
   let animated = true;
   let frame = 0;
   let lastDraw = 0;
@@ -115,7 +112,7 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
       canvas.height = height;
       gl.viewport(0, 0, width, height);
     }
-    const colors = dark ? PALETTE.dark : PALETTE.light;
+    const colors = PALETTE.light;
     gl.uniform2f(u.res, width, height);
     gl.uniform1f(u.time, (now - startedAt) / 1000);
     gl.uniform3fv(u.bg, colors.bg);
@@ -144,10 +141,6 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
   ensureRunning();
 
   return {
-    setDark(value) {
-      dark = value;
-      draw(performance.now());
-    },
     setAnimated(value) {
       animated = value;
       if (value) {

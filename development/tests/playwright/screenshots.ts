@@ -1,4 +1,4 @@
-import { cp } from "node:fs/promises";
+import { cp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { launchExtension } from "./helpers";
 import { ELEMENT_OVERLAY_EXPRESSION, REGION_OVERLAY_EXPRESSION } from "../../../src/capture/region-picker";
@@ -45,11 +45,11 @@ async function main(): Promise<void> {
 
     // Whole popup pages stay at CSS resolution for predictable layout in the docs.
     await frame.screenshot({ path: join(out, "popup-size.png"), scale: "css" });
-    await detail("#theme-toggle", "theme-switch.png", 10, 4, 10);
     await detail(".size-row", "size-controls.png");
     await detail(".viewfinder", "viewfinder.png", 14, 10, 4);
     await detail("#ratio + .dd-button", "ratio-dropdown.png");
-    await detail("#capture", "capture-button.png", 10);
+    // The footer keeps the button, progress cells and READY together instead of cutting the cells.
+    await detail(".footer", "capture-button.png", 10, 8, 8);
 
     await popup.click("#tab-2");
     await Bun.sleep(650);
@@ -61,7 +61,17 @@ async function main(): Promise<void> {
     await popup.click("#tab-3");
     await Bun.sleep(650);
     await frame.screenshot({ path: join(out, "popup-settings.png"), scale: "css" });
+    // The popup is a fixed 600 px window, so the six-row options list normally scrolls under the
+    // fixed footer. Give this one crop a taller body so every row is rendered, then restore it.
+    await popup.setViewportSize({ width: 1280, height: 1000 });
+    const tallBody = await popup.addStyleTag({ content: "body { height: 900px !important; }" });
+    await Bun.sleep(150);
     await detail(".tool-list", "settings-list.png", 14, 10, 10);
+    await tallBody.evaluate((node) => (node as Element).remove());
+    await popup.setViewportSize({ width: 1280, height: 720 });
+    await Bun.sleep(150);
+    // The checkbox is 14 px; the row carries its name and hint, which is what the guide shows.
+    await detail(".tool-row:has(#annotate)", "annotate-toggle.png", 14, 4, 8);
     await popup.evaluate(() => { const p = document.querySelector("#page-3"); if (p) p.scrollTop = p.scrollHeight; });
     await Bun.sleep(350);
     await frame.screenshot({ path: join(out, "popup-settings-bottom.png"), scale: "css" });
@@ -71,12 +81,77 @@ async function main(): Promise<void> {
     await frame.screenshot({ path: join(out, "popup-console.png"), scale: "css" });
     await detail(".console-tools", "console-tools.png", 16, 6, 4);
 
-    await popup.click("#tab-1");
-    await Bun.sleep(500);
-    await popup.click("#theme-toggle");
-    await Bun.sleep(750);
-    await frame.screenshot({ path: join(out, "popup-dark.png"), scale: "css" });
-    await detail("#theme-toggle", "theme-switch-dark.png", 10, 4, 10);
+    // Annotation editor: seed a pending image through the same IndexedDB handoff the worker uses.
+    const sample = await popup.evaluate(() => {
+      const c = document.createElement("canvas");
+      c.width = 720; c.height = 480;
+      const x = c.getContext("2d")!;
+      x.fillStyle = "#f7f2e6"; x.fillRect(0, 0, 720, 480);
+      x.fillStyle = "#f5d200"; x.fillRect(90, 120, 300, 70);
+      x.fillStyle = "#2e2118"; x.font = "700 34px sans-serif"; x.fillText("HELLO WORLD", 96, 172);
+      x.fillStyle = "#23406b"; x.fillRect(400, 250, 220, 140);
+      x.fillStyle = "#c2402b"; x.fillRect(120, 300, 220, 90);
+      return c.toDataURL("image/png").split(",")[1] ?? "";
+    });
+    await popup.evaluate(async (b64) => {
+      await new Promise<void>((resolve, reject) => {
+        const request = indexedDB.open("spectra-pending", 1);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains("images")) db.createObjectStore("images", { keyPath: "slot" });
+        };
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction("images", "readwrite");
+          tx.objectStore("images").put({
+            slot: "annotate", jobId: "docs", mime: "image/png", filename: "spectra-capture.png", base64: b64,
+          });
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        };
+      });
+    }, sample);
+    const editor = await popupRun.context.newPage();
+    await editor.goto(`chrome-extension://${popupRun.extensionId}/annotate.html`);
+    await editor.waitForSelector("canvas");
+    await editor.evaluate(() => document.fonts.ready);
+    await Bun.sleep(800);
+    await editor.screenshot({ path: join(out, "annotate-editor.png"), scale: "css" });
+
+    // A few marks plus a live selection frame show the tools and the picker-style overlay.
+    const eb = (await editor.locator("#canvas").boundingBox())!;
+    const pick = async (tool: string): Promise<void> => {
+      await editor.click(tool === "blur" || tool === "pixelate" ? "#tab-effects" : "#tab-tools");
+      await editor.click(`.tool[data-tool="${tool}"]`);
+    };
+    const stroke = async (tool: string, ax: number, ay: number, bx: number, by: number): Promise<void> => {
+      await pick(tool);
+      await editor.mouse.move(eb.x + ax, eb.y + ay);
+      await editor.mouse.down();
+      await editor.mouse.move(eb.x + bx, eb.y + by, { steps: 8 });
+      await editor.mouse.up();
+      await Bun.sleep(60);
+    };
+    await stroke("arrow", 60, 60, 300, 100);
+    // The rectangle's Overlay look dims the page around the mark, so it frames the whole editor
+    // sample: the capture stays readable while the picker-style frame and brackets are visible.
+    await stroke("rect", 60, 70, 660, 410);
+    await stroke("highlight", 90, 260, 280, 300);
+    await stroke("blur", 400, 260, 600, 380);
+    // Select the big rectangle, not the blur box: its inspector shows the Presets, Mark style and
+    // Dim rows, which is what the guide describes.
+    await pick("select");
+    await editor.mouse.click(eb.x + 620, eb.y + 380);
+    await Bun.sleep(80);
+    await editor.screenshot({ path: join(out, "annotate-tools.png"), scale: "css" });
+    await editor.close();
+
+    // Sync dist now, before the guide page loads: the guide embeds screenshots by URL, so it would
+    // otherwise show the previous build's popup images inside its own screenshots.
+    const distShots = join(import.meta.dir, "..", "..", "..", "dist", "screenshots");
+    await rm(distShots, { recursive: true, force: true });
+    await cp(out, distShots, { recursive: true });
 
     const guide = await guideRun.context.newPage();
     await guide.setViewportSize({ width: 1440, height: 900 });
@@ -114,7 +189,10 @@ async function main(): Promise<void> {
 
     // Keep the loaded extension in sync: the build copies these into dist, but screenshots are
     // regenerated after the build, so copy again or the guide shows stale images until the next build.
-    await cp(out, join(import.meta.dir, "..", "..", "..", "dist", "screenshots"), { recursive: true });
+    // Final sync so the picker shots captured below are in dist too. Clearing first also stops
+    // removed screenshots (e.g. old theme shots) from lingering.
+    await rm(distShots, { recursive: true, force: true });
+    await cp(out, distShots, { recursive: true });
     console.log("Regenerated all documentation screenshots at print-friendly resolution.");
   } finally {
     await popupRun.cleanup();

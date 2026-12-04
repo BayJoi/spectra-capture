@@ -113,6 +113,7 @@ export interface SavedImage {
 
 export interface TestEnvOptions {
   url?: string;
+  zoom?: number;
   tabId?: number;
   navigated?: boolean;
   timeouts?: Partial<Timeouts>;
@@ -121,6 +122,7 @@ export interface TestEnvOptions {
 export interface TestEnv {
   env: CaptureEnv;
   saved: SavedImage[];
+  zoomCalls: Array<[number, number]>;
   logs: Array<{ level: LogLevel; message: string }>;
   reports: Array<Partial<JobState>>;
   disposed: () => number;
@@ -130,6 +132,7 @@ export interface TestEnv {
 /** Builds a CaptureEnv whose tab, navigation, and saving are all scripted by the test. */
 export function makeEnv(fake: FakeTransport, options: TestEnvOptions = {}): TestEnv {
   const saved: SavedImage[] = [];
+  const zoomCalls: Array<[number, number]> = [];
   const logs: Array<{ level: LogLevel; message: string }> = [];
   const reports: Array<Partial<JobState>> = [];
   let navigated = options.navigated ?? false;
@@ -141,7 +144,10 @@ export function makeEnv(fake: FakeTransport, options: TestEnvOptions = {}): Test
   const env: CaptureEnv = {
     transport: fake,
     async getActiveTab() {
-      return { id: tabId, url };
+      return { id: tabId, url, zoom: options.zoom };
+    },
+    setZoom: async (tabId: number, factor: number) => {
+      zoomCalls.push([tabId, factor]);
     },
     watchNavigation: () => ({
       aborted: () => navigated,
@@ -166,6 +172,7 @@ export function makeEnv(fake: FakeTransport, options: TestEnvOptions = {}): Test
   return {
     env,
     saved,
+    zoomCalls,
     logs,
     reports,
     disposed: () => disposeCount,
@@ -185,7 +192,6 @@ export const baseOptions = {
   warmUp: false,
   confirmLarge: false,
   delay: 0,
-  darkMode: false,
   hideFixed: false,
   saveAs: false,
   copyToClipboard: false,

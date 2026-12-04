@@ -7,6 +7,6 @@ internet.
 |---|---|
 | normal-page.html | Basic size and density |
 | long-page.html | Full page, 12000 CSS px tall |
-| lazy-images.html | Lazy images and "Scroll for lazy images" |
+| lazy-images.html | Lazy images and "Load lazy images by scrolling" |
 | fixed-elements.html | Fixed and sticky elements in full page |
 | viewport-units.html | Heights in vh that follow the viewport (aspect ratio) |

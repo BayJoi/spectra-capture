@@ -11,7 +11,7 @@ const filesUnder = (dir: string): string[] =>
     .filter((f) => /\.(ts|html|css|json)$/.test(f))
     .map((f) => join(dir, f));
 const lookup = (key: string): unknown => key.split(".").reduce<unknown>((node, part) => (node as Record<string, unknown>)?.[part], en);
-const styleFiles = ["src/shared/tokens.css", "src/ui/button.css", "src/ui/motion.css", "src/popup/popup.css", "src/help/help.css"];
+const styleFiles = ["src/shared/tokens.css", "src/ui/button.css", "src/ui/dropdown.css", "src/ui/motion.css", "src/popup/popup.css", "src/help/help.css"];
 
 /**
  * The unicode ranges of the Google Fonts "latin" subset of Inter 4.001, the bundled font
@@ -111,7 +111,7 @@ describe("four pages and no ratio preview", () => {
     expect(html).not.toContain('id="tab-5"');
   });
 
-  test("the tools page is third and the console is fourth", () => {
+  test("the Settings page is third and the Console is fourth", () => {
     const html = read("src/popup/popup.html");
     expect(html).toMatch(/id="tab-3"[^>]*>[\s\S]*?data-i18n="ui\.tabTools"/);
     expect(html).toMatch(/id="tab-4"[^>]*>[\s\S]*?data-i18n="ui\.tabConsole"/);
@@ -123,10 +123,277 @@ describe("four pages and no ratio preview", () => {
     expect(existsSync(join(root, "src/capture/preview.ts"))).toBe(false);
   });
 
-  test("the guide page uses the shared tokens and the same theme switch as the popup", () => {
+  test("the guide page uses the shared tokens and motion helpers", () => {
     expect(read("src/help/help.html")).toContain('href="tokens.css"');
     expect(read("src/help/help.ts")).toContain('from "../popup/motion"');
-    expect(read("src/help/help.html")).toContain('id="theme-toggle"');
+    expect(read("src/help/help.html")).toContain('id="reading-bar"');
+  });
+
+  test("the header stays quiet: only the wordmark and a right-aligned HELP action", () => {
+    const html = read("src/popup/popup.html");
+    const ts = read("src/popup/popup.ts");
+    const css = read("src/popup/popup.css");
+    expect(html).not.toContain("head-status");
+    expect(ts).not.toContain("headStatus");
+    expect(css).not.toContain("head-status");
+    expect(css).toMatch(/\.tools\s*\{[^}]*margin-left:\s*auto/);
+  });
+});
+
+describe("shared interaction and motion language", () => {
+  test("every upgraded control gets a visible plate and a press that replays on every click", () => {
+    const button = read("src/ui/button.css");
+    const hydrate = read("src/ui/button.ts");
+    // WAAPI is the SOLE owner of plate opacity: no author CSS rule (especially `!important`)
+    // may set it, or it sits above the animation cascade level and silently kills the press.
+    expect(button).not.toMatch(/\.ui-btn[^{]*\.ui-btn__press\s*\{[^}]*opacity/);
+    expect(button).not.toMatch(/[^a-z]!important\s*;/); // no declaration uses !important
+    expect(button).toMatch(/\.ui-btn__press\s*\{[^}]*z-index:\s*1/);
+    // WAAPI restarts on pointerdown/keydown; a CSS :active keyframe would not replay on re-click.
+    expect(hydrate).toContain('addEventListener("pointerdown"');
+    expect(hydrate).toContain('addEventListener("keydown"');
+    expect(hydrate).toContain("animation.cancel()");
+    expect(read("src/popup/dropdown.ts")).toContain("hydrateButton(this.button)"); // dropdowns hydrate at creation
+    expect(hydrate).toContain("WeakSet");
+    // Per-keyframe easing, immediate attack, no host scaling or additive composite.
+    expect(hydrate).toContain("opacity: 0.28");
+    expect(hydrate).toContain('composite: "replace"');
+    expect(hydrate).not.toContain('"add"');
+    expect(hydrate).not.toContain("scale(.955)");
+    expect(hydrate).not.toContain("pointerleave");
+    expect(hydrate).not.toContain("offsetWidth");
+    for (const cls of [
+      "button.tool", "button.swatch", "button.dd-button", "button.swap", "button.tab", "a.help-link", "a.cta",
+    ]) expect(hydrate).toContain(cls);
+  });
+
+  test("controls without a native pressed state still sink on click", () => {
+    const css = read("src/popup/popup.css");
+    const dropdown = read("src/ui/dropdown.css");
+    for (const rule of [
+      ".tab:not(:disabled):active",
+      ".segmented label:active",
+    ]) expect(css).toContain(rule);
+    expect(dropdown).toContain(".dd-option:not([aria-disabled=\"true\"]):active");
+    // Dropdown keeps its original direct-button look. The press comes from :hover -> :active only,
+    // so it replays on both open and close; aria-expanded must not own the transform.
+    expect(css).toContain(".dd-button:not(:disabled):active");
+    expect(css).toContain(".dd-button[aria-expanded=\"true\"] { border-color: var(--indigo); }");
+    expect(css).not.toContain(':active:not([aria-expanded="true"])');
+    expect(css).not.toContain(".dd-face");
+    expect(read("src/popup/dropdown.ts")).not.toContain("replayPressPop");
+    expect(read("src/pages/annotate.css")).toContain(".tool:active");
+  });
+
+  test("badge and seal pops are gentle and unhurried, not a fast rotation bounce", () => {
+    const motion = read("src/ui/motion.css");
+    const popup = read("src/popup/popup.css");
+    expect(motion).toMatch(/@keyframes seal-pop\s*\{[^}]*scale\(\.94\)/);
+    expect(motion).not.toMatch(/@keyframes seal-pop[\s\S]{0,220}rotate/);
+    expect(motion).toMatch(/\.tab\[aria-selected="true"\] \.seal \{ animation: seal-pop \.58s/);
+    expect(motion).toMatch(/\.guide\[data-reveal\]\.is-in \.seal \{ animation: seal-pop \.68s/);
+    expect(popup).toContain("animation: bump .6s");
+    expect(popup).toContain("animation: spin .7s");
+  });
+
+  test("sheens are visible on ink-toned and cream surfaces, and the spring is sampled in CSS", () => {
+    const tokens = read("src/shared/tokens.css");
+    const motion = read("src/ui/motion.css");
+    expect(tokens).toMatch(/--shimmer:\s*rgba\(255, 255, 255, \.\d+\)/);
+    expect(tokens).toMatch(/--shimmer-ink:\s*rgba\(194, 64, 43, \.\d+\)/);
+    expect(motion).toContain("var(--shimmer-ink)");
+    expect(motion).toContain("@keyframes deal-in");
+    // A 13-stop sampled spring with a small overshoot replaces the old 6-stop robotic pop.
+    expect(tokens).toContain("1.08 41.7%");
+    expect(motion).toContain("var(--t-sheen)");
+    expect(tokens).toContain("--t-sheen: 1800ms");
+    // No shimmer host may be left without a clipping ancestor.
+    for (const host of [".primary", ".cta", "#save-size", ".help-link", ".swap", ".ghost", ".dd-button"]) {
+      expect(motion).toContain(host);
+    }
+  });
+
+  test("the annotation editor uses editable styles, layers and isolated blend modes", () => {
+    const ts = read("src/pages/annotate.ts");
+    const html = read("src/pages/annotate.html");
+    const css = read("src/pages/annotate.css");
+    // Shared Style object editing existing marks.
+    expect(ts).toContain("interface Style");
+    expect(ts).toContain("applyStyleField");
+    expect(ts).toContain("multiply");
+    expect(ts).toContain("luminosity");
+    // Layers with visibility/lock/reorder.
+    expect(ts).toContain("layerOp(");
+    expect(ts).toContain("shape.locked");
+    expect(ts).toContain("shape.visible");
+    // Configurable arrowheads including their math.
+    expect(ts).toContain('type ArrowHead');
+    expect(ts).toContain('case "diamond"');
+    expect(ts).toContain('case "circle"');
+    // Isolated blending via a cropped offscreen buffer; highlights blend in place so multiply
+    // still sees the screenshot underneath instead of a transparent buffer.
+    expect(ts).toContain("layerBuffer");
+    expect(ts).toContain("globalCompositeOperation = mode");
+    expect(ts).toContain('const isolatedBlend = shape.tool !== "eraser"');
+    expect(ts).toContain('shape.tool === "highlight"');
+    // Text has full shadow controls and previews them in the inline editor.
+    expect(ts).toContain("shadowOffsetX");
+    expect(ts).toContain("shadowOn");
+    expect(html).toContain('id="shadow-on"');
+    expect(html).toContain('id="shadow-x"');
+    expect(html).toContain('id="shadow-blur"');
+    expect(html).toContain('id="shadow-opacity"');
+    expect(html).toContain('id="shadow-preset"');
+    expect(ts).toContain("SHADOW_PRESETS");
+    expect(ts).toContain("applyStylePatch");
+    // Rect and Ellipse can wear the Area/Element picker overlay as a per-mark style.
+    expect(html).toContain('id="look-seg"');
+    expect(ts).toContain('type Look = "normal" | "overlay"');
+    expect(ts).toContain("OVERLAY_VEIL");
+    expect(ts).toContain("paintOverlayFrame(");
+    // Named presets: built-in Spectra looks, and user presets that persist in local storage.
+    expect(html).toContain('id="preset-row"');
+    expect(html).toContain('id="preset-save"');
+    expect(ts).toContain("BUILT_IN_PRESETS");
+    expect(ts).toContain("annotatePresets");
+    expect(ts).toContain("sanitizeStyle");
+    // Every drawing tool carries Spectra looks; the eraser is a plain erase tool and gets none.
+    expect(ts).not.toMatch(/tools: \[[^\]]*"eraser"/);
+    for (const id of ["sumi", "sketch", "shu-wash", "frame", "tint", "heading", "redact"]) {
+      expect(ts).toContain(`id: "${id}"`);
+    }
+    expect(ts).toContain('tools: ["blur", "pixelate"]');
+    // Blur results are cached per mark so repaints and drags do not re-blur the whole capture.
+    expect(ts).toContain("paintBlur(");
+    expect(ts).toContain("BLUR_CACHE_BYTES");
+    expect(ts).toContain("BLUR_CACHE_ENTRIES");
+    expect(ts).toContain("BLUR_FULL_MAX_BYTES");
+    expect(ts).toContain("BLUR_TARGET_PIXELS");
+    expect(ts).toContain("function forgetBlur(");
+    expect(ts).toContain("function releaseCanvas(");
+    expect(ts).toContain("blurScaleFor(");
+    expect(ts).toContain("clearBlurCache()");
+    // An effect samples exactly the visible part of its mark, so an edge never stretches it.
+    expect(ts).toContain("clipToCapture(");
+    // A selected line, arrow or pen stroke is grabbable inside its box, not only near its ink;
+    // an unselected stroke's box is not a target at all.
+    expect(ts).toContain('shape.kind !== "path" && shape.kind !== "line"');
+    expect(ts).toContain("selected.has(shape.id)");
+    // Rulers sit in the margin outside the capture, never over its pixels.
+    expect(css).toContain("top: -18px");
+    expect(css).toContain("left: -18px");
+    // Tools and Effects share the popup's segmented plate: one dark highlight slides under
+    // the selected tab, instead of the old vermilion underline on a pale label.
+    expect(html).toContain('<div class="tool-tabs" id="tool-tabs"');
+    expect(html).toContain('<span class="thumb" aria-hidden="true"></span>');
+    expect(css).toContain(".tool-tabs .thumb");
+    expect(css).toContain("translateX(var(--thumb-x, 0px))");
+    expect(css).toContain("transition: transform .6s var(--ease-spring), width .6s var(--ease-spring)");
+    expect(css).toContain("animation: squish-x .55s var(--ease)");
+    expect(css).toContain('.tool-tab[aria-selected="true"] { color: var(--on-btn); }');
+    expect(css).not.toContain(".tool-tab::after");
+    expect(ts).toContain('import { pulse } from "../popup/motion";');
+    expect(ts).toContain("placeToolThumb(");
+    expect(ts).toContain('toolTabsGroup.style.setProperty("--thumb-x"');
+    // Text alignment moves the lines inside the block, and the inline editor starts on it.
+    expect(ts).toContain("function lineStart(");
+    // The canvas and the inline editor place a line through that one helper.
+    expect(ts).toContain("lineStart(s, layout.widths[i]!)");
+    expect(ts).toContain("lineStart(style, width)");
+    expect(ts).not.toContain("blockLeft");
+    expect(ts).toContain("textEntryAt");
+    // One-shot tools hand control back to Select; layers can be reordered by drag or keyboard.
+    expect(html).toContain('id="one-shot"');
+    expect(ts).toContain("ONE_SHOT");
+    expect(ts).toContain("reorderLayer");
+    expect(ts).toContain("row.draggable = true");
+    // Custom inspector with no native colour UI.
+    expect(html).toContain('id="stroke-hex"');
+    expect(html).toContain('id="eyedrop"');
+    expect(html).toContain('id="blend-btn"');
+    expect(html).toContain('id="layer-list"');
+    expect(css).toContain(".sc-range::-webkit-slider-thumb");
+    expect(css).not.toContain("accent-color");
+    // The painted slider maps the native thumb's travel and never transitions its fill.
+    expect(css).toContain("calc(8px + (100% - 16px) * var(--pct))");
+    // Dim is its own amount and direction, and works with either mark look.
+    expect(ts).toContain('dimTarget: "outside" | "inside"');
+    expect(ts).toContain("DEFAULT_DIM");
+    expect(ts).toContain("isDimmed(");
+    expect(html).toContain('id="dim-seg"');
+    expect(html).toContain('id="dim"');
+    // Text starts in the Spectra signature and reaches headline sizes.
+    expect(ts).toContain("MAX_FONT_SIZE");
+    expect(ts).toContain('id: "hero"');
+    expect(ts).toContain("toolDefaults.text.shadowColor = OVERLAY_ACCENT");
+    // A handle press becomes a resize only after movement, so small marks stay clickable.
+    expect(ts).toContain("PendingHandle");
+    expect(ts).toContain("HANDLE_SLOP");
+    // The Blend menu reuses the dropdown's reveal and stagger, from one shared stylesheet.
+    expect(ts).toContain('blendList.classList.add("is-open")');
+    expect(html).toContain('href="dropdown.css"');
+    expect(read("src/popup/popup.html")).toContain('href="dropdown.css"');
+    expect(html).toContain('class="dd-panel" id="blend-list"');
+    expect(read("src/ui/dropdown.css")).toContain(".dd-panel.is-open .dd-option");
+    // Tools and redaction effects live in separate tabs.
+    expect(html).toContain('id="tab-tools"');
+    expect(html).toContain('id="tab-effects"');
+    expect(html).toContain('data-pane-panel="effects"');
+    expect(ts).toContain("showToolPane(");
+    expect(ts).toContain("syncToolTab(");
+    // Sizes are sliders, and the dim colour is editable.
+    expect(html).toContain('id="width-range"');
+    expect(html).not.toContain('id="width-stepper"');
+    expect(html).toContain('id="dim-well"');
+    expect(html).toContain('id="dim-hex"');
+    expect(ts).toContain("dimColor");
+    // Installed fonts can be enumerated and previewed live.
+    expect(html).toContain('id="font-btn"');
+    expect(html).toContain('id="font-panel"');
+    expect(ts).toContain("queryLocalFonts");
+    expect(ts).toContain("chrome.fontSettings");
+    expect(ts).toContain("getFontList()");
+    expect(JSON.parse(read("public/manifest.json")).permissions).toContain("fontSettings");
+    expect(ts).toContain("document.body.append(blendList, fontPanel)");
+    expect(ts).toContain("renderFontOptions");
+    expect(ts).toContain("previewFont");
+    expect(ts).toContain("fittedFontSize");
+    expect(html).toContain('min="8" max="2400"');
+    // The 8K dim scrub composites a display-resolution preview instead of repainting the capture.
+    expect(ts).toContain("startDimPreview");
+    expect(ts).toContain("renderDimPreview");
+    expect(css).toContain(".dim-preview");
+    // Wheel zooms at the pointer and the middle button pans.
+    expect(ts).toContain('stage.addEventListener("wheel"');
+    expect(ts).toContain('event.button !== 1');
+    expect(ts).toContain("is-panning");
+  });
+
+  test("the inspector is tool-context-sensitive with multi-select and cancellable live preview", () => {
+    const ts = read("src/pages/annotate.ts");
+    const html = read("src/pages/annotate.html");
+    // Two-mode panel: per-tool options and selection properties.
+    expect(ts).toContain("TOOL_CONTROLS");
+    expect(ts).toContain("ctrl-");
+    expect(ts).toContain("toolDefaults");
+    expect(html).toContain('id="ctrl-font"');
+    expect(html).toContain('id="ctrl-fill"');
+    // Multi-selection model with all/deselect/invert.
+    expect(ts).toContain("const selected = new Set<number>()");
+    expect(ts).toContain("function selectAll");
+    expect(ts).toContain("function deselectAll");
+    expect(ts).toContain("function invertSelection");
+    // Mixed values never lie about a selection.
+    expect(ts).toContain("const MIXED = Symbol");
+    expect(ts).toContain('=== MIXED ? "Mixed"');
+    // Live preview transaction and explicit NULL fill.
+    expect(ts).toContain("beginTx(");
+    expect(ts).toContain("previewValue(");
+    expect(ts).toContain("cancelTx(");
+    expect(ts).toContain("fill: string | null");
+    expect(html).toContain('id="fill-clear"');
+    // Resize handles are actually wired.
+    expect(ts).toContain('overlay.addEventListener("pointerdown", onHandleDown)');
   });
 });
 
@@ -141,7 +408,7 @@ describe("brand files are safe to embed", () => {
   });
 });
 
-describe("bundled font and no keyboard shortcuts", () => {
+describe("bundled font and manifest keyboard commands", () => {
   test("the Inter variable font and its OFL licence are present (see assets/fonts/README.md)", () => {
     const font = join(root, "assets/fonts/inter-latin-variable.woff2");
     expect(existsSync(font)).toBe(true);
@@ -174,9 +441,30 @@ describe("bundled font and no keyboard shortcuts", () => {
     ]);
   });
 
-  test("no keyboard shortcut: the manifest defines no commands and the popup listens for no key combination", () => {
+  test("the manifest defines no global commands and the popup has no modifier-key handler", () => {
     expect(JSON.parse(read("public/manifest.json")).commands).toBeUndefined();
     expect(read("src/popup/popup.ts")).not.toMatch(/ctrlKey|metaKey/);
+  });
+});
+
+describe("the MV3 validator stays typed", () => {
+  test("scripts/validate.ts keeps the narrow Manifest interface and never falls back to any", () => {
+    const validate = read("scripts/validate.ts");
+    expect(validate).toContain("interface Manifest {");
+    expect(validate).toContain("as Manifest;");
+    // The interface must keep listing the fields the validator reads, not widen to an index type.
+    for (const field of [
+      "manifest_version?: number;",
+      "permissions?: string[];",
+      "background?: { service_worker?: string; scripts?: string[] };",
+      "action?: { default_popup?: string; default_icon?: Record<string, string> };",
+      "icons?: Record<string, string>;",
+      "content_security_policy?: { extension_pages?: string };",
+    ]) {
+      expect(validate).toContain(field);
+    }
+    expect(validate).not.toContain("Record<string, any>");
+    expect(validate).not.toMatch(/\bany\b/);
   });
 });
 

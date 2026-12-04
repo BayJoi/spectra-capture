@@ -1,29 +1,18 @@
 /**
- * Copy page: reads the pending capture from chrome.storage.session and writes it to the system
- * clipboard as image/png. A JPEG source is converted through a canvas first, because Chromium's
- * clipboard only accepts PNG for image writes. Save is offered as a fallback on any failure.
+ * Copy page: reads the pending capture from the shared single-use IndexedDB record and writes it to
+ * the system clipboard as image/png. A JPEG source is converted through a canvas first, because
+ * Chromium's clipboard only accepts PNG for image writes. Save is offered as a fallback on any
+ * failure.
  */
 
 export {};
 
+import { base64ToBlob } from "../shared/base64";
+import { el } from "../shared/dom";
+import { readPendingImage, type PendingImage } from "../shared/pending-image";
 import { safeDownloadName } from "../validation/filename";
 
-const PENDING_KEY = "spectra-pending-image";
-
-interface PendingImage {
-  jobId: string;
-  base64: string;
-  mime: "image/png" | "image/jpeg";
-  filename: string;
-}
-
 type StatusState = "loading" | "success" | "error" | "empty";
-
-const el = <T extends HTMLElement>(id: string): T => {
-  const node = document.getElementById(id);
-  if (!node) throw new Error(`Missing element #${id}`);
-  return node as T;
-};
 
 const thumb = el<HTMLImageElement>("thumb");
 const previewMeta = el<HTMLElement>("preview-meta");
@@ -39,14 +28,6 @@ let pending: PendingImage | null = null;
 let blob: Blob | null = null;
 let thumbUrl: string | null = null;
 let closed = false;
-
-/** Decodes a raw base64 payload (no data: prefix) into a typed Blob. */
-function base64ToBlob(base64: string, mime: string): Blob {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return new Blob([bytes], { type: mime });
-}
 
 /** Re-encodes any image blob as a PNG, which is the only image type the clipboard accepts. */
 async function toPng(source: Blob): Promise<Blob> {
@@ -138,52 +119,62 @@ async function doCopy(): Promise<void> {
 async function doDownload(): Promise<void> {
   if (!blob) return;
   const url = URL.createObjectURL(blob);
+  downloadBtn.disabled = true;
+  setStatus("loading", "Saving…", "Writing the image to your Downloads folder");
+  let id: number;
   try {
-    const id = await chrome.downloads.download({
+    id = await chrome.downloads.download({
       url,
       filename: safeDownloadName(pending?.filename ?? "spectra-capture.png"),
       conflictAction: "uniquify",
       saveAs: false,
     });
-    // Revoke as soon as the download reports completion, with a long safety fallback.
-    const onChange = (delta: chrome.downloads.DownloadDelta): void => {
-      const state = delta.state as { current?: string } | undefined;
-      if (delta.id === id && state?.current === "complete") {
-        chrome.downloads.onChanged.removeListener(onChange);
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-      }
-    };
-    chrome.downloads.onChanged.addListener(onChange);
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-    setStatus("success", "Saved to Downloads", "The image was saved instead of copied.");
   } catch {
     URL.revokeObjectURL(url);
+    downloadBtn.disabled = false;
     setStatus("error", "Could not save", "Check your download settings and try again.");
+    return;
   }
+
+  // Report what the download actually did: a started download is not a saved file. The timeout is
+  // the neutral case (Chrome kept the transfer going past 30 s, or the listener missed it).
+  const outcome = await new Promise<"complete" | "failed" | "pending">((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (state: "complete" | "failed" | "pending"): void => {
+      if (settled) return;
+      settled = true;
+      chrome.downloads.onChanged.removeListener(onChange);
+      clearTimeout(timer);
+      resolve(state);
+    };
+    const onChange = (delta: chrome.downloads.DownloadDelta): void => {
+      if (delta.id !== id) return;
+      const state = delta.state as { current?: string } | undefined;
+      if (state?.current === "complete") finish("complete");
+      else if (state?.current === "interrupted") finish("failed");
+    };
+    chrome.downloads.onChanged.addListener(onChange);
+    timer = setTimeout(() => finish("pending"), 30000);
+  });
+
+  downloadBtn.disabled = false;
+  if (outcome === "failed") {
+    URL.revokeObjectURL(url);
+    setStatus("error", "Could not save", "The download was interrupted. Try again, or use Copy instead.");
+    return;
+  }
+  // Revoke as soon as the download reports completion, with a long safety fallback.
+  setTimeout(() => URL.revokeObjectURL(url), outcome === "complete" ? 1000 : 60000);
+  if (outcome === "complete") setStatus("success", "Saved to Downloads", "The image was saved instead of copied.");
+  else setStatus("success", "Saving to Downloads…", "Your browser is still writing the file; check your Downloads folder.");
 }
 
-async function loadPending(): Promise<PendingImage | null> {
-  const stored = await chrome.storage.session.get(PENDING_KEY);
-  const raw: unknown = stored[PENDING_KEY];
-  if (typeof raw !== "object" || raw === null) return null;
-  const record = raw as Record<string, unknown>;
-  if (typeof record["base64"] !== "string") return null;
-  const mime = record["mime"];
-  if (mime !== "image/png" && mime !== "image/jpeg") return null;
-  return {
-    jobId: typeof record["jobId"] === "string" ? record["jobId"] : "",
-    base64: record["base64"],
-    mime,
-    filename: typeof record["filename"] === "string" ? record["filename"] : "spectra-capture.png",
-  };
-}
-
-async function applyTheme(): Promise<void> {
+async function applyMotion(): Promise<void> {
   let motionOn = true;
   try {
     const stored = await chrome.storage.local.get("prefs");
     const prefs = stored["prefs"] as Record<string, unknown> | undefined;
-    if (prefs && prefs["theme"] === "dark") document.documentElement.dataset.theme = "dark";
     if (prefs && prefs["motion"] === false) motionOn = false;
   } catch {
     // Defaults already applied in the markup.
@@ -201,10 +192,10 @@ function wire(): void {
 }
 
 async function init(): Promise<void> {
-  await applyTheme();
+  await applyMotion();
 
   try {
-    pending = await loadPending();
+    pending = await readPendingImage("copy");
   } catch {
     pending = null;
   }

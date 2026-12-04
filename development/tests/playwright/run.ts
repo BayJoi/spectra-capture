@@ -58,8 +58,11 @@ async function main(): Promise<void> {
     });
     assert(logs.length > 0, "no console log was written by the worker");
 
-    const badge = await popup.$eval("#console-badge", (node) => (node as HTMLElement).hidden);
-    assert(badge === false, "the console badge did not show the error count");
+    // The badge counts warnings/errors, so it is only visible when the failing job logged one.
+    if (job.status === "failed") {
+      const badge = await popup.$eval("#console-badge", (node) => (node as HTMLElement).hidden);
+      assert(badge === false, "the console badge did not show the error count");
+    }
 
     console.log(`PASS message flow: job ${job.status} (${job.code ?? "no code"}), ${logs.length} console entries`);
   } finally {
