@@ -1,6 +1,6 @@
 import { cp, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { launchExtension } from "./helpers";
+import { launchExtension, seedPendingImage } from "./helpers";
 import { ELEMENT_OVERLAY_EXPRESSION, REGION_OVERLAY_EXPRESSION } from "../../../src/capture/region-picker";
 
 /** Regenerates every documentation screenshot from the real built extension. */
@@ -61,20 +61,35 @@ async function main(): Promise<void> {
     await popup.click("#tab-3");
     await Bun.sleep(650);
     await frame.screenshot({ path: join(out, "popup-settings.png"), scale: "css" });
-    // The popup is a fixed 600 px window, so the six-row options list normally scrolls under the
-    // fixed footer. Give this one crop a taller body so every row is rendered, then restore it.
-    await popup.setViewportSize({ width: 1280, height: 1000 });
-    const tallBody = await popup.addStyleTag({ content: "body { height: 900px !important; }" });
+    await detail(".sub-tabs", "settings-groups.png", 14, 10, 10);
+    // The group panel scrolls inside the fixed 600 px popup. Give this one crop a taller body so
+    // every row is rendered, then restore it.
+    await popup.setViewportSize({ width: 1280, height: 1120 });
+    const tallBody = await popup.addStyleTag({ content: "body { height: 1000px !important; }" });
     await Bun.sleep(150);
     await detail(".tool-list", "settings-list.png", 14, 10, 10);
+    // The checkbox is 14 px; the row carries its name and hint, which is what the guide shows.
+    await detail(".tool-row:has(#annotate)", "annotate-toggle.png", 14, 4, 8);
     await tallBody.evaluate((node) => (node as Element).remove());
     await popup.setViewportSize({ width: 1280, height: 720 });
     await Bun.sleep(150);
-    // The checkbox is 14 px; the row carries its name and hint, which is what the guide shows.
-    await detail(".tool-row:has(#annotate)", "annotate-toggle.png", 14, 4, 8);
-    await popup.evaluate(() => { const p = document.querySelector("#page-3"); if (p) p.scrollTop = p.scrollHeight; });
-    await Bun.sleep(350);
-    await frame.screenshot({ path: join(out, "popup-settings-bottom.png"), scale: "css" });
+    // The group panels scroll inside the fixed 600 px popup, so the Files and Keys crops cut their
+    // last field and the Change shortcuts button off. Render each panel in full for its shot, then
+    // put the viewport and the body back for the next capture.
+    await popup.setViewportSize({ width: 1280, height: 1120 });
+    const tallGroup = await popup.addStyleTag({ content: "body { height: 1000px !important; }" });
+    await Bun.sleep(150);
+    await popup.click("#set-tab-2");
+    await Bun.sleep(600);
+    // Crop the group rather than the panel: the panel stretches to the tall body and would leave
+    // half the picture empty, while the group is exactly as tall as its fields.
+    await detail("#set-panel-2 .group", "settings-files.png", 14, 10, 10);
+    await popup.click("#set-tab-3");
+    await Bun.sleep(600);
+    await detail("#set-panel-3 .group", "settings-keys.png", 14, 10, 10);
+    await tallGroup.evaluate((node) => (node as Element).remove());
+    await popup.setViewportSize({ width: 1280, height: 720 });
+    await Bun.sleep(150);
 
     await popup.click("#tab-4");
     await Bun.sleep(650);
@@ -93,25 +108,7 @@ async function main(): Promise<void> {
       x.fillStyle = "#c2402b"; x.fillRect(120, 300, 220, 90);
       return c.toDataURL("image/png").split(",")[1] ?? "";
     });
-    await popup.evaluate(async (b64) => {
-      await new Promise<void>((resolve, reject) => {
-        const request = indexedDB.open("spectra-pending", 1);
-        request.onupgradeneeded = () => {
-          const db = request.result;
-          if (!db.objectStoreNames.contains("images")) db.createObjectStore("images", { keyPath: "slot" });
-        };
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => {
-          const db = request.result;
-          const tx = db.transaction("images", "readwrite");
-          tx.objectStore("images").put({
-            slot: "annotate", jobId: "docs", mime: "image/png", filename: "spectra-capture.png", base64: b64,
-          });
-          tx.oncomplete = () => { db.close(); resolve(); };
-          tx.onerror = () => reject(tx.error);
-        };
-      });
-    }, sample);
+    await seedPendingImage(popup, "annotate", sample, { jobId: "docs", filename: "spectra-capture.png" });
     const editor = await popupRun.context.newPage();
     await editor.goto(`chrome-extension://${popupRun.extensionId}/annotate.html`);
     await editor.waitForSelector("canvas");

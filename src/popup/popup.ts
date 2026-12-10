@@ -1,14 +1,15 @@
 import { en } from "../i18n/en";
-import { el } from "../shared/dom";
+import { el, onResize } from "../shared/dom";
 import { chromeKv } from "../shared/kv";
 import { JOB_KEY, LOGS_KEY, appendLogEntries, readJob } from "../shared/job-store";
 import { createLogger, makeEntry, type Logger } from "../shared/log";
 import type { StartRequest, StartResponse, TargetTab } from "../shared/messages";
 import { classifyUrl, unsupportedErrorCode } from "../shared/urls";
-import { DPR_OPTIONS, isDelay, isDpr, type CaptureMode, type Dpr, type Delay, type JobState, type LogEntry, type Prefs, type SizePreset } from "../shared/types";
+import { DPR_OPTIONS, isDelay, isDpr, isFilenameStyle, type CaptureMode, type Dpr, type Delay, type JobState, type LogEntry, type Prefs, type SizePreset } from "../shared/types";
 import { DEFAULT_PREFS, PREFS_KEY, loadPrefs, resetPrefs, savePrefs } from "../settings/settings-store";
 import { ALL_PRESETS, DEVICE_PRESETS, RESOLUTION_PRESETS, addSavedSize, monitorPreset, removeSavedSize } from "../settings/presets";
 import { FREE, RATIOS, heightFor, isRatioId, ratioOfSize, widthFor } from "../validation/ratios";
+import { buildFilename } from "../validation/filename";
 import { allowedDprs, assessOutput, LIMITS, toMegapixels, validateCaptureOptions, validateRequest, type FieldKey } from "../validation/dimensions";
 import { ConsolePanel } from "./console-panel";
 import { createBackdrop, type Backdrop } from "./backdrop";
@@ -45,6 +46,18 @@ const copyBox = el<HTMLInputElement>("copy-clipboard");
 const annotateBox = el<HTMLInputElement>("annotate");
 const notificationsBox = el<HTMLInputElement>("notifications");
 const pickTimeoutBox = el<HTMLInputElement>("pick-timeout");
+const paddingSelect = el<HTMLSelectElement>("padding");
+const hideFixedAfterBox = el<HTMLInputElement>("hide-fixed-after");
+const copyOnlyBox = el<HTMLInputElement>("copy-only");
+const editorFormatBox = el<HTMLInputElement>("editor-format");
+const nameStyleSelect = el<HTMLSelectElement>("name-style");
+const namePrefixInput = el<HTMLInputElement>("name-prefix");
+const folderOnBox = el<HTMLInputElement>("folder-on");
+const folderInput = el<HTMLInputElement>("folder");
+const namePreview = el<HTMLElement>("name-preview");
+const shortcutList = el<HTMLElement>("shortcut-list");
+const shortcutsOpenBtn = el<HTMLButtonElement>("shortcuts-open");
+const shortcutsNote = el<HTMLElement>("shortcuts-note");
 const saveSizeBtn = el<HTMLButtonElement>("save-size");
 const deleteSizeBtn = el<HTMLButtonElement>("delete-size");
 const resetBtn = el<HTMLButtonElement>("reset");
@@ -65,6 +78,11 @@ const helpLink = el<HTMLAnchorElement>("help-link");
 const tabBar = document.querySelector<HTMLElement>(".tab-bar")!;
 const tabs = [1, 2, 3, 4].map((n) => el<HTMLButtonElement>(`tab-${n}`));
 const pages = [1, 2, 3, 4].map((n) => el(`page-${n}`));
+// The Settings page is three short groups behind its own tab strip, so the options are found
+// by name instead of by scrolling one long page.
+const settingsTabs = [1, 2, 3].map((n) => el<HTMLButtonElement>(`set-tab-${n}`));
+const settingsPanels = [1, 2, 3].map((n) => el(`set-panel-${n}`));
+const settingsTabsGroup = el<HTMLElement>("settings-tabs");
 
 const fieldNodes: Record<FieldKey, HTMLInputElement | HTMLSelectElement | null> = {
   width: widthInput,
@@ -87,9 +105,13 @@ let popupLogs: LogEntry[] = [];
 let awaitingConfirm = false;
 let confirmDismissed = false;
 let currentPage = 1;
+let settingsGroup = 1;
 let lastStatus: JobState["status"] | undefined;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingSave = false;
+/** The page the name preview is based on, read once on open. Never stored. */
+let targetUrl = "";
+let targetTitle = "";
 
 const backdrop: Backdrop | null = createBackdrop(el<HTMLCanvasElement>("backdrop"));
 
@@ -114,7 +136,8 @@ const consolePanel = new ConsolePanel(el("page-4"), el("console-badge"), {
 });
 
 /** Every select in the form gets the animated dropdown. The selects keep the values. */
-const dropdowns = [presetSelect, ratioSelect, dprSelect, formatSelect, delaySelect].map((select) => new Dropdown(select));
+const dropdowns = [presetSelect, ratioSelect, dprSelect, formatSelect, delaySelect, paddingSelect, nameStyleSelect]
+  .map((select) => new Dropdown(select));
 const refreshDropdowns = (): void => dropdowns.forEach((dropdown) => dropdown.refresh());
 
 const reducedMotion = (): boolean => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -163,6 +186,15 @@ function readForm(): Record<string, unknown> {
     // Picker motion is part of the main Motion switch (and reduced motion).
     overlayMotion: motionBox.checked && !reducedMotion(),
     pickTimeout: pickTimeoutBox.checked,
+    padding: paddingSelect.value,
+    hideFixedAfterFirstScreen: hideFixedBox.checked && hideFixedAfterBox.checked,
+    // The two sub-options only mean something with Copy to clipboard on, so an unchecked
+    // parent never leaves a half-applied copy or editor setting behind.
+    copyOnly: copyBox.checked && copyOnlyBox.checked,
+    editorFormatChoice: copyBox.checked && editorFormatBox.checked,
+    filenameStyle: nameStyleSelect.value,
+    filePrefix: namePrefixInput.value,
+    folder: folderOnBox.checked ? folderInput.value : "",
   };
 }
 
@@ -185,6 +217,14 @@ function snapshotPrefs(): Prefs {
     annotate: annotateBox.checked,
     notifications: notificationsBox.checked,
     pickTimeout: pickTimeoutBox.checked,
+    copyOnly: copyBox.checked && copyOnlyBox.checked,
+    editorFormatChoice: copyBox.checked && editorFormatBox.checked,
+    hideFixedAfterFirstScreen: hideFixedBox.checked && hideFixedAfterBox.checked,
+    padding: toInt(paddingSelect.value) ?? prefs.padding,
+    filenameStyle: isFilenameStyle(nameStyleSelect.value) ? nameStyleSelect.value : prefs.filenameStyle,
+    filePrefix: namePrefixInput.value,
+    folder: folderInput.value,
+    folderOn: folderOnBox.checked,
   };
 }
 
@@ -396,6 +436,8 @@ function renderAll(): void {
   renderRatioShape();
   renderSizeInfo();
   syncPresetSelect();
+  syncSubOptions();
+  renderNamePreview();
   refreshDropdowns();
   scheduleSave();
 }
@@ -435,11 +477,19 @@ function applyPrefs(p: Prefs): void {
   annotateBox.checked = p.annotate;
   notificationsBox.checked = p.notifications;
   pickTimeoutBox.checked = p.pickTimeout;
+  paddingSelect.value = String(p.padding);
+  hideFixedAfterBox.checked = p.hideFixedAfterFirstScreen;
+  copyOnlyBox.checked = p.copyOnly;
+  editorFormatBox.checked = p.editorFormatChoice;
+  namePrefixInput.value = p.filePrefix;
+  folderOnBox.checked = p.folderOn;
+  folderInput.value = p.folder;
   for (const input of modeInputs) input.checked = input.value === p.mode;
   ratioSelect.value = isRatioId(p.ratio) ? p.ratio : FREE;
   desiredDpr = isDpr(p.dpr) ? p.dpr : DEFAULT_PREFS.dpr;
   dprSelect.value = String(desiredDpr);
   renderPresetSelect();
+  renderNameStyleSelect();
   renderAll();
   markInvalid([]);
   placeThumb(modeGroup);
@@ -449,6 +499,143 @@ function applyMotion(on: boolean): void {
   const enabled = on && !reducedMotion();
   setMotion(enabled);
   backdrop?.setAnimated(enabled);
+}
+
+/** Shows which sub-options are usable: none without its parent option. */
+function syncSubOptions(): void {
+  hideFixedAfterBox.disabled = !hideFixedBox.checked;
+  copyOnlyBox.disabled = !copyBox.checked;
+  editorFormatBox.disabled = !copyBox.checked;
+  folderInput.disabled = !folderOnBox.checked;
+}
+
+function renderNameStyleSelect(): void {
+  const styles: Array<[string, string]> = [
+    ["size", en.ui.nameSize],
+    ["site", en.ui.nameSite],
+    ["date", en.ui.nameDate],
+    ["custom", en.ui.nameCustom],
+  ];
+  nameStyleSelect.replaceChildren(...styles.map(([value, text]) => option(value, text)));
+  nameStyleSelect.value = isFilenameStyle(prefs.filenameStyle) ? prefs.filenameStyle : "size";
+}
+
+/** A live example of the exact name and folder the next capture will use. */
+function renderNamePreview(): void {
+  const width = toInt(widthInput.value) ?? prefs.width;
+  const height = toInt(heightInput.value) ?? prefs.height;
+  const name = buildFilename({
+    width,
+    height,
+    dpr: currentDpr(),
+    mode: currentMode(),
+    format: formatSelect.value === "jpeg" ? "jpeg" : "png",
+    style: isFilenameStyle(nameStyleSelect.value) ? nameStyleSelect.value : "size",
+    prefix: namePrefixInput.value,
+    folder: folderOnBox.checked ? folderInput.value : "",
+    host: targetUrl,
+    title: targetTitle,
+  }, new Date());
+  namePreview.textContent = en.ui.namePreview(name);
+}
+
+/** Up/Down ±1 (Shift ±10), PageUp/PageDown ±100, Home/End the limits. */
+function onSizeKey(input: HTMLInputElement, event: KeyboardEvent): void {
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  const step = event.shiftKey ? 10 : 1;
+  const max = input === widthInput ? LIMITS.maxCssWidth : LIMITS.maxCssHeight;
+  const value = toInt(input.value) ?? LIMITS.minCss;
+  let next: number | null = null;
+  if (event.key === "ArrowUp") next = value + step;
+  else if (event.key === "ArrowDown") next = value - step;
+  else if (event.key === "PageUp") next = value + 100;
+  else if (event.key === "PageDown") next = value - 100;
+  else if (event.key === "Home") next = LIMITS.minCss;
+  else if (event.key === "End") next = max;
+  if (next === null) return;
+  event.preventDefault();
+  input.value = String(Math.min(max, Math.max(LIMITS.minCss, next)));
+  onSizeInput(input);
+  commit();
+}
+
+/** Accepts "1920x1080" or "1920×1080@2" pasted into either size field. */
+function onSizePaste(event: ClipboardEvent): void {
+  const text = (event.clipboardData?.getData("text") ?? "").trim();
+  const match = /^(\d{2,5})\s*[x×]\s*(\d{2,5})(?:\s*@\s*(1|1\.5|2|3))?$/.exec(text);
+  if (!match) return;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  if (width < LIMITS.minCss || width > LIMITS.maxCssWidth) return;
+  if (height < LIMITS.minCss || height > LIMITS.maxCssHeight) return;
+  event.preventDefault();
+  widthInput.value = String(width);
+  heightInput.value = String(height);
+  const dpr = match[3] ? Number(match[3]) : null;
+  if (dpr !== null && isDpr(dpr)) {
+    desiredDpr = dpr;
+    dprSelect.value = String(dpr);
+  }
+  prefs = { ...prefs, ratio: ratioOfSize(width, height) };
+  ratioSelect.value = prefs.ratio;
+  pulse(viewfinder, "flash");
+  commit();
+}
+
+/**
+ * Lists the five commands with their current keys. Chrome cannot rebind a key in code, and it lets
+ * an extension suggest only four, so the saved-mode command ships without one and shows Not set.
+ */
+async function renderShortcuts(): Promise<void> {
+  const labels: Record<string, string> = {
+    "capture-visible": en.ui.shortcutVisible,
+    "capture-fullpage": en.ui.shortcutFull,
+    "capture-region": en.ui.shortcutRegion,
+    "capture-element": en.ui.shortcutElement,
+    "capture-last": en.ui.shortcutLast,
+  };
+  let rows: Array<{ command: string; shortcut: string }> = [];
+  try {
+    if (typeof chrome.commands?.getAll !== "function") throw new Error("no commands");
+    rows = (await chrome.commands.getAll()).flatMap((command) =>
+      typeof command.name === "string" && labels[command.name] !== undefined
+        ? [{ command: command.name, shortcut: command.shortcut ?? "" }]
+        : []);
+  } catch {
+    shortcutList.replaceChildren();
+    shortcutsNote.hidden = false;
+    shortcutsNote.textContent = en.ui.shortcutsBlocked;
+    return;
+  }
+  shortcutList.replaceChildren(...rows.map((row) => {
+    const item = document.createElement("li");
+    item.className = "shortcut-row";
+    const label = document.createElement("span");
+    label.textContent = labels[row.command] ?? row.command;
+    const key = document.createElement("kbd");
+    key.textContent = row.shortcut || en.ui.shortcutsNone;
+    if (!row.shortcut) key.className = "unset";
+    item.append(label, key);
+    return item;
+  }));
+  const unset = rows.length > 0 && rows.some((row) => !row.shortcut);
+  shortcutsNote.hidden = !unset;
+  if (unset) shortcutsNote.textContent = en.ui.shortcutsClash;
+}
+
+/** Chrome only rebinds a shortcut on its own page; tabs.create is the one allowed way to open it. */
+async function openShortcuts(): Promise<void> {
+  pendingSave = false;
+  clearTimeout(saveTimer);
+  prefs = snapshotPrefs();
+  await savePrefs(local, prefs).catch(() => undefined);
+  try {
+    await chrome.tabs.create({ url: "chrome://extensions/shortcuts" });
+    window.close();
+  } catch {
+    shortcutsNote.hidden = false;
+    shortcutsNote.textContent = en.ui.shortcutsBlocked;
+  }
 }
 
 function onMotionChange(): void {
@@ -496,7 +683,7 @@ async function onReset(): Promise<void> {
  * Chrome 153+ returns `undefined`, which would look like a restricted page.
  */
 async function resolveTargetTab(): Promise<TargetTab | undefined> {
-  const toTarget = async (t?: { id?: number; url?: string }): Promise<TargetTab | undefined> => {
+  const toTarget = async (t?: { id?: number; url?: string; title?: string }): Promise<TargetTab | undefined> => {
     if (!t || typeof t.id !== "number") return undefined;
     let zoom: number | undefined;
     try {
@@ -504,7 +691,7 @@ async function resolveTargetTab(): Promise<TargetTab | undefined> {
     } catch {
       // Zoom is advisory only; a failure must never block a capture.
     }
-    return { id: t.id, url: t.url, zoom };
+    return { id: t.id, url: t.url, title: t.title, zoom };
   };
 
   const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -601,7 +788,9 @@ function renderJob(): void {
   } else {
     awaitingConfirm = false;
     label = status === "done" ? en.ui.captureAgain : en.ui.capture;
-    text = status === "done" ? en.ui.statusSaved : status === "failed" ? en.ui.statusStopped : en.ui.statusReady;
+    text = status === "done"
+      ? (job?.copied ? en.ui.statusCopied : en.ui.statusSaved)
+      : status === "failed" ? en.ui.statusStopped : en.ui.statusReady;
   }
   if (captureLabel.textContent !== label) captureLabel.textContent = label;
   // The animated text is decorative; stable text goes to a separate live region so a screen
@@ -641,6 +830,22 @@ function goToPage(target: number): void {
   tabBar.style.setProperty("--i", String(target - 1));
 }
 
+/** Moves between the three Settings groups. The group is kept while the popup stays open. */
+function goToSettingsGroup(target: number): void {
+  if (target === settingsGroup || target < 1 || target > settingsPanels.length) return;
+  const entering = settingsPanels[target - 1];
+  if (!entering) return;
+  settingsGroup = target;
+  settingsPanels.forEach((panel, i) => panel.classList.toggle("is-active", i + 1 === target));
+  settingsTabs.forEach((tab, i) => {
+    tab.setAttribute("aria-selected", String(i + 1 === target));
+    tab.tabIndex = i + 1 === target ? 0 : -1;
+  });
+  settingsTabsGroup.style.setProperty("--set-i", String(target - 1));
+  // The new group starts at its top, so it never opens halfway down from an earlier visit.
+  entering.scrollTop = 0;
+}
+
 function applyTranslations(): void {
   const lookup = (path: string): string | undefined =>
     path.split(".").reduce<unknown>((node, key) => (node as Record<string, unknown> | undefined)?.[key], en) as string | undefined;
@@ -665,6 +870,10 @@ function wire(): void {
   for (const input of [widthInput, heightInput]) {
     input.addEventListener("input", () => onSizeInput(input));
     input.addEventListener("change", commit);
+    input.addEventListener("keydown", (event) => onSizeKey(input, event));
+    input.addEventListener("paste", onSizePaste);
+    // Select the whole value on focus, so typing replaces it instead of editing in place.
+    input.addEventListener("focus", () => input.select());
   }
   for (const input of modeInputs) input.addEventListener("change", onModeChange);
   dprSelect.addEventListener("change", () => {
@@ -672,9 +881,24 @@ function wire(): void {
     if (isDpr(value)) desiredDpr = value;
   });
   for (const node of [
-    dprSelect, formatSelect, warmUpBox, delaySelect,
-    hideFixedBox, saveAsBox, copyBox, annotateBox, notificationsBox, pickTimeoutBox,
+    dprSelect, formatSelect, warmUpBox, delaySelect, paddingSelect,
+    hideFixedBox, hideFixedAfterBox, saveAsBox, copyBox, copyOnlyBox, editorFormatBox,
+    annotateBox, notificationsBox, pickTimeoutBox, nameStyleSelect, folderOnBox,
   ]) node.addEventListener("change", commit);
+  // Your own start is typed directly. Typing it selects "My own start" instead of the text
+  // being ignored, so nobody has to discover a dropdown before the field means anything.
+  for (const node of [namePrefixInput, folderInput]) {
+    node.addEventListener("input", () => {
+      if (node === namePrefixInput && nameStyleSelect.value !== "custom") {
+        nameStyleSelect.value = "custom";
+        refreshDropdowns();
+        syncSubOptions();
+      }
+      renderNamePreview();
+      scheduleSave();
+    });
+  }
+  shortcutsOpenBtn.addEventListener("click", () => void openShortcuts());
   qualityInput.addEventListener("change", commit);
   qualityInput.addEventListener("input", renderAll);
   motionBox.addEventListener("change", onMotionChange);
@@ -697,6 +921,16 @@ function wire(): void {
     void chrome.tabs.create({ url: chrome.runtime.getURL("help.html") });
   });
   tabs.forEach((tab, i) => tab.addEventListener("click", () => goToPage(i + 1)));
+  settingsTabs.forEach((tab, i) => tab.addEventListener("click", () => goToSettingsGroup(i + 1)));
+  settingsTabsGroup.addEventListener("keydown", (event) => {
+    if (event.key === "Home") goToSettingsGroup(1);
+    else if (event.key === "End") goToSettingsGroup(settingsTabs.length);
+    else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      event.preventDefault();
+      goToSettingsGroup(Math.min(settingsTabs.length, Math.max(1, settingsGroup + (event.key === "ArrowRight" ? 1 : -1))));
+      settingsTabs[settingsGroup - 1]?.focus();
+    }
+  });
   document.querySelector<HTMLElement>(".tabs")?.addEventListener("keydown", (event) => {
     if (event.key === "Home") goToPage(1);
     else if (event.key === "End") goToPage(tabs.length);
@@ -706,14 +940,7 @@ function wire(): void {
       tabs[currentPage - 1]?.focus();
     }
   });
-  let resizeFrame = 0;
-  window.addEventListener("resize", () => {
-    if (resizeFrame) return;
-    resizeFrame = requestAnimationFrame(() => {
-      resizeFrame = 0;
-      placeThumb(modeGroup);
-    });
-  });
+  onResize(() => placeThumb(modeGroup));
   // Save a pending size change before the popup closes, so the last edit is never lost.
   window.addEventListener("pagehide", flushSave);
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -753,7 +980,13 @@ async function init(): Promise<void> {
     void savePrefs(local, prefs);
   }
   applyMotion(prefs.motion);
-  void resolveTargetTab().then(showZoomWarning);
+  void resolveTargetTab().then((tab) => {
+    showZoomWarning(tab);
+    targetUrl = tab?.url ?? "";
+    targetTitle = tab?.title ?? "";
+    renderNamePreview();
+  });
+  void renderShortcuts();
   applyPrefs(prefs);
   job = await readJob(session);
   const stored = (await session.get(LOGS_KEY))[LOGS_KEY];

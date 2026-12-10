@@ -5,27 +5,11 @@
  * undo/redo, large captures and the save/download path.
  */
 import type { Page } from "playwright";
-import { launchExtension, assert } from "./helpers";
+import { launchExtension, assert, seedPendingImage } from "./helpers";
 
 async function seed(page: Page, extensionId: string, slot: "annotate" | "copy", base64: string, mime = "image/png"): Promise<void> {
   await page.goto(`chrome-extension://${extensionId}/popup.html`);
-  await page.evaluate(async ({ slot, base64, mime }) => {
-    await new Promise<void>((resolve, reject) => {
-      const request = indexedDB.open("spectra-pending", 1);
-      request.onupgradeneeded = () => {
-        const db = request.result;
-        if (!db.objectStoreNames.contains("images")) db.createObjectStore("images", { keyPath: "slot" });
-      };
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => {
-        const db = request.result;
-        const tx = db.transaction("images", "readwrite");
-        tx.objectStore("images").put({ slot, jobId: "test", base64, mime, filename: "test.png" });
-        tx.oncomplete = () => { db.close(); resolve(); };
-        tx.onerror = () => reject(tx.error);
-      };
-    });
-  }, { slot, base64, mime });
+  await seedPendingImage(page, slot, base64, { mime });
 }
 
 /** Opens the tool's tab first: blur and pixelate live under Effects. */
@@ -36,6 +20,14 @@ async function pickTool(page: Page, tool: string): Promise<void> {
     await page.click("#tab-tools");
   }
   await page.click(`.tool[data-tool="${tool}"]`);
+}
+
+/** Picks a preview resolution from the footer's own dropdown, the way a user does. */
+async function pickPreview(page: Page, choice: string): Promise<void> {
+  await page.click("#preview-btn");
+  await page.waitForSelector("#preview-list .dd-option[data-preview=\"" + choice + "\"]");
+  await page.click(`#preview-list .dd-option[data-preview="${choice}"]`);
+  await page.waitForTimeout(300);
 }
 
 async function pendingCount(page: Page, slot: "annotate" | "copy"): Promise<number> {
@@ -580,6 +572,82 @@ async function main(): Promise<void> {
     await page.waitForTimeout(80);
     assert(await page.$eval("#shadow-hex", (n) => (n as HTMLInputElement).value) === "#c2402b", "picker did not commit the shadow colour");
 
+    // Keyboard only: Enter on the well opens the picker with focus in the colour field, Tab reaches
+    // the hue slider, the hex field, the eyedropper and the swatches, Enter on a swatch previews it
+    // without closing, Escape cancels and returns focus, and Tab stays inside the dialog.
+    const activeMatches = (selector: string): Promise<boolean> =>
+      page.evaluate((sel) => !!document.activeElement?.matches(sel), selector);
+    const shadowHex = (): Promise<string> => page.$eval("#shadow-hex", (n) => (n as HTMLInputElement).value);
+    const colourBeforeKeys = await shadowHex();
+    await page.focus("#shadow-well");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#color-pop:not([hidden])");
+    assert(await activeMatches(".color-pop__sv"), "the picker did not take focus when it opened");
+    assert((await page.$eval(".color-pop__title", (n) => n.textContent ?? "")).length > 0 &&
+      (await page.$eval("#color-pop", (n) => n.getAttribute("aria-labelledby"))) === "color-pop-title",
+      "the picker dialog is not named by its title");
+    // The colour field speaks its value, and the words change as the keys move.
+    const spokenColour = (): Promise<string> => page.$eval("#color-pop-sv-value", (n) => n.textContent ?? "");
+    const spokenBefore = await spokenColour();
+    assert(spokenBefore.includes("Saturation") && spokenBefore.includes("#"),
+      `the colour field says nothing about the colour ("${spokenBefore}")`);
+    assert((await page.$eval("#color-pop-sv-value", (n) => n.getAttribute("aria-live"))) === "polite",
+      "the spoken colour is not a live region");
+    await page.keyboard.press("ArrowRight");
+    assert((await spokenColour()) !== spokenBefore,
+      `the spoken colour did not follow the arrow key ("${spokenBefore}")`);
+    await page.keyboard.press("ArrowUp");
+    assert((await spokenColour()).includes("brightness"), "the spoken colour lost its brightness");
+    const hueBefore = await page.$eval(".color-pop__hue", (n) => n.getAttribute("aria-valuenow"));
+    await page.keyboard.press("Tab");
+    assert(await activeMatches(".color-pop__hue"), "Tab did not reach the hue slider");
+    assert((await spokenColour()) === "", "the colour field kept speaking after focus left it");
+    await page.keyboard.press("ArrowRight");
+    assert(hueBefore !== await page.$eval(".color-pop__hue", (n) => n.getAttribute("aria-valuenow")),
+      "the hue slider ignored ArrowRight");
+    await page.keyboard.press("Tab");
+    assert(await activeMatches(".color-pop__hex input"), "Tab did not reach the hex field");
+    await page.keyboard.press("Tab");
+    assert(await activeMatches(".color-pop__eye"), "Tab did not reach the eyedropper");
+    await page.keyboard.press("Tab");
+    assert(await activeMatches(".color-pop__swatch"), "Tab did not reach the swatches");
+    // Each grid is one Tab stop: the arrows move inside it, eight per row, Home/End to the ends.
+    const swatchIndex = (): Promise<number> => page.evaluate(() =>
+      Array.from(document.querySelectorAll("#color-swatches .color-pop__swatch")).indexOf(document.activeElement as Element));
+    assert((await page.$$eval("#color-swatches .color-pop__swatch[tabindex='0']", (n) => n.length)) === 1,
+      "the swatch grid is not a single Tab stop");
+    // The stop follows the last swatch that had focus, so start from a known place.
+    await page.keyboard.press("Home");
+    assert((await swatchIndex()) === 0, "Home did not go to the first swatch");
+    await page.keyboard.press("ArrowRight");
+    assert((await swatchIndex()) === 1, "ArrowRight did not move to the next swatch");
+    await page.keyboard.press("ArrowDown");
+    assert((await swatchIndex()) === 9, "ArrowDown did not move one row down");
+    await page.keyboard.press("End");
+    assert((await swatchIndex()) === 23, "End did not reach the last swatch");
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("Enter");
+    assert(await activeMatches(".color-pop__swatch"), "Enter on a swatch closed the picker instead of choosing it");
+    assert((await page.$$eval(".color-pop__swatch[aria-pressed='true']", (n) => n.length)) === 1,
+      "the chosen swatch is not marked as pressed");
+    const recents = await page.$$eval(".color-pop__recent .color-pop__swatch", (n) => n.length);
+    const recentStops = await page.$$eval(".color-pop__recent .color-pop__swatch[tabindex='0']", (n) => n.length);
+    assert(recentStops === Math.min(recents, 1), `the recents row is not a single Tab stop (${recentStops} of ${recents})`);
+    await page.keyboard.press("Tab");
+    assert(!(await activeMatches("#color-swatches .color-pop__swatch")), "Tab stayed inside the swatch grid");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(80);
+    assert(!(await page.$("#color-pop:not([hidden])")), "Escape did not close the picker");
+    assert((await shadowHex()) === colourBeforeKeys, "Escape kept the colour the keys previewed");
+    assert(await activeMatches("#shadow-well"), "Escape did not return focus to the well");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#color-pop:not([hidden])");
+    await page.focus(".color-pop__done");
+    await page.keyboard.press("Tab");
+    assert(await activeMatches(".color-pop__close"), "Tab left the picker instead of wrapping to its first control");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(80);
+
     // A preview has to erase every frame it painted, not only the first and the last: scrubbing the
     // size up and back down used to leave the wider type behind as horizontal bands.
     const sizeSlider = (await page.locator("#font-size").boundingBox())!;
@@ -837,6 +905,65 @@ async function main(): Promise<void> {
     await fontEye.click(); await page.waitForTimeout(150);
     assert(differs(appliedFont, await pixels()) < 8, "applying a previewed family left the hover preview behind");
 
+    // Blend and Font answer the same keys as Preview: the trigger keeps focus, the highlight is
+    // named for a screen reader, Enter applies and Escape closes without applying.
+    await page.focus("#blend-btn");
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(250);
+    assert(await page.$eval("#blend-list", (n) => n.classList.contains("is-open")), "ArrowDown did not open the blend menu");
+    assert((await page.$eval("#blend-btn", (n) => n.getAttribute("aria-activedescendant"))) !== null, "the blend menu named no active option");
+    await page.keyboard.press("End");
+    const blendLast = await page.$$eval("#blend-list .dd-option", (rows) => rows[rows.length - 1]!.id);
+    assert(
+      await page.$eval("#blend-btn", (n) => n.getAttribute("aria-activedescendant")) === blendLast,
+      `End did not reach the last blend mode: ${await page.$eval("#blend-btn", (n) => n.getAttribute("aria-activedescendant"))}`,
+    );
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+    assert(!(await page.$eval("#blend-list", (n) => n.classList.contains("is-open"))), "Escape did not close the blend menu");
+    assert(await page.$eval("#blend-value", (n) => n.textContent) === "Normal", "Escape applied the blend highlight");
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(250);
+    await page.keyboard.press("Home");
+    await page.keyboard.press("ArrowDown");
+    const blendTarget = await page.$eval("#blend-btn", (n) => {
+      const id = n.getAttribute("aria-activedescendant") ?? "";
+      return { id, label: document.getElementById(id)?.textContent ?? "" };
+    });
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(250);
+    assert(
+      await page.$eval("#blend-value", (n) => n.textContent) === blendTarget.label,
+      `Enter applied a different mode than the highlight (${blendTarget.id} / ${blendTarget.label})`,
+    );
+    // Back to Normal, so the rest of the suite runs with the default blend.
+    await page.focus("#blend-btn");
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(200);
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(200);
+    assert(await page.$eval("#blend-value", (n) => n.textContent) === "Normal", "the blend mode was not reset to Normal");
+
+    await page.focus("#font-btn");
+    await page.keyboard.press("ArrowDown");
+    await page.waitForSelector("#font-panel.is-open");
+    assert(await page.evaluate(() => document.activeElement?.id) === "font-search", "opening the font menu did not focus its search field");
+    await page.keyboard.press("ArrowDown");
+    const fontTarget = await page.$eval("#font-btn", (n) => {
+      const id = n.getAttribute("aria-activedescendant") ?? "";
+      return { id, label: document.querySelector(`#${id} .font-name`)?.textContent ?? "" };
+    });
+    assert(fontTarget.id.startsWith("font-option-"), `the font menu named no active row (${fontTarget.id})`);
+    assert(fontTarget.label !== "", "the highlighted font row has no name");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(250);
+    assert(
+      await page.$eval("#font-value", (n) => n.textContent) === fontTarget.label,
+      `Enter applied "${await page.$eval("#font-value", (n) => n.textContent)}" instead of "${fontTarget.label}"`,
+    );
+    assert(!(await page.$eval("#font-panel", (n) => n.classList.contains("is-open"))), "Enter did not close the font menu");
+
     // Save: the enabled button runs the download path and reports completion.
     await page.check("#keep-open");
     await page.evaluate(() => {
@@ -847,6 +974,236 @@ async function main(): Promise<void> {
     await page.click("#save");
     await page.waitForFunction(() => document.getElementById("status-text")?.textContent === "Saved to Downloads", { timeout: 5000 });
     assert(!(await page.$eval("#save", (n) => (n as HTMLButtonElement).disabled)), "Save stayed disabled after download");
+
+    // Preview resolution: the editor paints smaller, and Save still writes the full capture.
+    const canvasSize = (): Promise<number> => page.evaluate(() => (document.querySelector("canvas") as HTMLCanvasElement).width);
+    // The saved blob is read as it is created: the page revokes its URL as soon as the download
+    // reports complete, so fetching that URL afterwards races the revoke.
+    const exported = (): Promise<{ w: number; h: number }> => page.evaluate(async () => {
+      const downloads = chrome.downloads as unknown as {
+        download: () => Promise<number>;
+        search: () => Promise<unknown[]>;
+      };
+      const original = URL.createObjectURL.bind(URL);
+      let saved: Blob | null = null;
+      (URL as unknown as { createObjectURL: (object: Blob) => string }).createObjectURL = (object: Blob) => {
+        if (object instanceof Blob) saved = object;
+        return original(object);
+      };
+      downloads.download = async () => 1;
+      downloads.search = async () => [{ id: 1, state: "complete" }];
+      (document.getElementById("save") as HTMLButtonElement).click();
+      for (let i = 0; i < 100 && !saved; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+      (URL as unknown as { createObjectURL: (object: Blob) => string }).createObjectURL = original;
+      if (!saved) throw new Error("Save created no image");
+      const bitmap = await createImageBitmap(saved);
+      return { w: bitmap.width, h: bitmap.height };
+    });
+
+    await pickPreview(page, "quarter");
+    assert(await canvasSize() === 100, `a quarter preview kept a ${await canvasSize()} px canvas`);
+    assert(((await page.$eval("#dims", (n) => n.textContent)) ?? "").includes("Preview 25%"), "the footer did not show the preview reduction");
+    await pickTool(page, "pen");
+    const beforePreviewDraw = await data();
+    await draw();
+    assert(beforePreviewDraw !== await data(), "drawing at a reduced preview changed nothing");
+    const savedAtQuarter = await exported();
+    assert(savedAtQuarter.w === 400 && savedAtQuarter.h === 300, `Save wrote ${savedAtQuarter.w} × ${savedAtQuarter.h} instead of the full 400 × 300`);
+
+    // A custom percentage is its own divisor, and Full returns to 1:1.
+    await pickPreview(page, "custom");
+    await page.fill("#preview-percent", "50");
+    await page.dispatchEvent("#preview-percent", "change");
+    await page.waitForTimeout(200);
+    assert(await canvasSize() === 200, `a 50% preview kept a ${await canvasSize()} px canvas`);
+    await pickPreview(page, "full");
+    assert(await canvasSize() === 400, "Full did not return to the capture size");
+
+    // The Preview menu answers the keys the select did: arrows step a closed control, the open list
+    // moves its highlight, Home/End reach the ends, Enter applies and Escape closes without applying.
+    await page.focus("#preview-btn");
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(250);
+    assert(await canvasSize() === 200, `ArrowDown did not step the preview: ${await canvasSize()}`);
+    assert((await page.$eval("#preview-value", (n) => n.textContent)) === "1/2", "the button did not show the stepped choice");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(300);
+    assert(await page.$eval("#preview-list", (n) => n.classList.contains("is-open")), "Enter did not open the menu");
+    await page.keyboard.press("End");
+    assert(
+      await page.$eval("#preview-btn", (n) => n.getAttribute("aria-activedescendant")) === "preview-option-custom",
+      "End did not reach the last option",
+    );
+    assert(await canvasSize() === 200, "moving the highlight applied a choice before Enter");
+    await page.keyboard.press("Home");
+    assert(
+      await page.$eval("#preview-btn", (n) => n.getAttribute("aria-activedescendant")) === "preview-option-full",
+      "Home did not return to the first option",
+    );
+    await page.keyboard.press("ArrowDown");
+    assert(
+      await page.$eval("#preview-btn", (n) => n.getAttribute("aria-activedescendant")) === "preview-option-half",
+      "ArrowDown did not move the highlight",
+    );
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+    assert(!(await page.$eval("#preview-list", (n) => n.classList.contains("is-open"))), "Escape did not close the menu");
+    assert(await canvasSize() === 200, "Escape applied the highlighted choice");
+    assert(await page.evaluate(() => document.activeElement?.id) === "preview-btn", "Escape moved focus off the button");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(300);
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(300);
+    assert(!(await page.$eval("#preview-list", (n) => n.classList.contains("is-open"))), "Enter did not apply and close");
+    assert(
+      await page.evaluate(() => document.activeElement?.id) === "preview-percent",
+      "choosing Custom did not move focus to the percentage field",
+    );
+    assert(!(await page.$eval("#preview-percent", (n) => (n as HTMLInputElement).hidden)), "the percentage field stayed hidden for Custom");
+    await pickPreview(page, "full");
+    assert(await canvasSize() === 400, "Full did not return to the capture size after the keyboard checks");
+
+    // Blur, pixelate and eraser sample the pixels under the mark, so a reduced preview is where
+    // their coordinates can slip. They get their own capture: a red block inside each effect rect
+    // makes a sample taken from the wrong place obvious, and stripes elsewhere show any smear.
+    const stripePage = await run.context.newPage();
+    await stripePage.goto("about:blank");
+    const stripeBase: string = await stripePage.evaluate(() => {
+      const c = document.createElement("canvas");
+      c.width = 400; c.height = 300;
+      const x = c.getContext("2d")!;
+      x.fillStyle = "#ffffff"; x.fillRect(0, 0, 400, 300);
+      x.fillStyle = "#000000";
+      for (let i = 0; i < 400; i += 16) x.fillRect(i, 0, 8, 300);
+      x.fillStyle = "#c2402b";
+      x.fillRect(30, 30, 60, 60);
+      x.fillRect(170, 30, 60, 60);
+      return (c.toDataURL("image/png").split(",")[1] ?? "");
+    });
+    await stripePage.close();
+    await seed(await run.context.newPage(), run.extensionId, "annotate", stripeBase);
+    const effects = await run.context.newPage();
+    effects.on("pageerror", (e) => errors.push(String(e)));
+    await effects.setViewportSize({ width: 1280, height: 800 });
+    await effects.goto(`chrome-extension://${run.extensionId}/annotate.html`);
+    await effects.waitForFunction(() => (document.getElementById("dims")?.textContent ?? "").includes("400"));
+    await effects.check("#keep-open");
+    await pickPreview(effects, "quarter");
+    assert(
+      await effects.evaluate(() => (document.querySelector("canvas") as HTMLCanvasElement).width) === 100,
+      "the effect checks did not start at a quarter preview",
+    );
+
+    /** Drags a mark with a real pointer, from one capture point to another. */
+    const mark = async (tool: string, x1: number, y1: number, x2: number, y2: number): Promise<void> => {
+      await pickTool(effects, tool);
+      const rect = (await effects.locator("#canvas").boundingBox())!;
+      const at = (x: number, y: number) => ({ x: rect.x + (x / 400) * rect.width, y: rect.y + (y / 300) * rect.height });
+      const from = at(x1, y1);
+      const to = at(x2, y2);
+      await effects.mouse.move(from.x, from.y);
+      await effects.mouse.down();
+      await effects.mouse.move(to.x, to.y, { steps: 8 });
+      await effects.mouse.up();
+      await effects.waitForTimeout(180);
+    };
+    const previewPixels = (): Promise<number[]> => effects.evaluate(() => {
+      const c = document.querySelector("canvas") as HTMLCanvasElement;
+      return Array.from(c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data);
+    });
+    /** The box, in capture coordinates, where two preview frames differ. */
+    const changedBox = async (before: number[], after: number[]): Promise<{ x: number; y: number; w: number; h: number } | null> => {
+      const width = await effects.evaluate(() => (document.querySelector("canvas") as HTMLCanvasElement).width);
+      let x0 = Infinity;
+      let y0 = Infinity;
+      let x1 = -1;
+      let y1 = -1;
+      for (let i = 0; i < before.length; i += 4) {
+        const delta = Math.abs(before[i]! - after[i]!) + Math.abs(before[i + 1]! - after[i + 1]!)
+          + Math.abs(before[i + 2]! - after[i + 2]!) + Math.abs(before[i + 3]! - after[i + 3]!);
+        if (delta <= 12) continue;
+        const index = i / 4;
+        const px = index % width;
+        const py = Math.floor(index / width);
+        x0 = Math.min(x0, px); y0 = Math.min(y0, py); x1 = Math.max(x1, px); y1 = Math.max(y1, py);
+      }
+      if (x1 < 0) return null;
+      const scale = width / 400;
+      return { x: x0 / scale, y: y0 / scale, w: (x1 - x0 + 1) / scale, h: (y1 - y0 + 1) / scale };
+    };
+    const inside = (b: { x: number; y: number; w: number; h: number } | null, x: number, y: number, w: number, h: number, slack = 3): boolean =>
+      b !== null && b.x >= x - slack && b.y >= y - slack && b.x + b.w <= x + w + slack && b.y + b.h <= y + h + slack;
+
+    // At a quarter preview each mark must change its own rect and nothing else.
+    const beforeBlur = await previewPixels();
+    await mark("blur", 20, 20, 100, 100);
+    const blurBox = await changedBox(beforeBlur, await previewPixels());
+    assert(inside(blurBox, 20, 20, 80, 80), `the blur changed pixels outside its rect at 1/4: ${JSON.stringify(blurBox)}`);
+
+    const beforePixel = await previewPixels();
+    await mark("pixelate", 160, 20, 240, 100);
+    const pixelBox = await changedBox(beforePixel, await previewPixels());
+    assert(inside(pixelBox, 160, 20, 80, 80), `the pixelate changed pixels outside its rect at 1/4: ${JSON.stringify(pixelBox)}`);
+
+    const beforeErase = await previewPixels();
+    await mark("eraser", 260, 200, 340, 200);
+    const eraseBox = await changedBox(beforeErase, await previewPixels());
+    assert(eraseBox === null, `the eraser smeared the scene it restores at 1/4: ${JSON.stringify(eraseBox)}`);
+
+    // Save writes the full capture, and each effect carries its own pixels into it.
+    const effectSizes = await effects.evaluate(async () => {
+      const downloads = chrome.downloads as unknown as {
+        download: () => Promise<number>;
+        search: () => Promise<unknown[]>;
+      };
+      const original = URL.createObjectURL.bind(URL);
+      let saved: Blob | null = null;
+      (URL as unknown as { createObjectURL: (object: Blob) => string }).createObjectURL = (object: Blob) => {
+        if (object instanceof Blob) saved = object;
+        return original(object);
+      };
+      downloads.download = async () => 1;
+      downloads.search = async () => [{ id: 1, state: "complete" }];
+      (document.getElementById("save") as HTMLButtonElement).click();
+      for (let i = 0; i < 100 && !saved; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+      (URL as unknown as { createObjectURL: (object: Blob) => string }).createObjectURL = original;
+      if (!saved) throw new Error("Save created no image");
+      const bitmap = await createImageBitmap(saved);
+      const copy = document.createElement("canvas");
+      copy.width = bitmap.width;
+      copy.height = bitmap.height;
+      const ctx = copy.getContext("2d")!;
+      ctx.drawImage(bitmap, 0, 0);
+      const at = (x: number, y: number) => Array.from(ctx.getImageData(x, y, 1, 1).data);
+      /** Mean red minus blue over a box: positive only where the red block was sampled. */
+      const warmth = (x: number, y: number, w: number, h: number) => {
+        const data = ctx.getImageData(x, y, w, h).data;
+        let red = 0;
+        let blue = 0;
+        for (let i = 0; i < data.length; i += 4) { red += data[i]!; blue += data[i + 2]!; }
+        const n = data.length / 4;
+        return Math.round((red - blue) / n);
+      };
+      return {
+        w: bitmap.width,
+        h: bitmap.height,
+        blurred: warmth(24, 24, 72, 72),
+        pixelated: warmth(164, 24, 72, 72),
+        plain: warmth(300, 24, 72, 72),
+        blocks: [at(200, 60)[0], at(205, 60)[0]],
+        stripes: [at(256, 60)[0], at(264, 60)[0]],
+        erased: [at(256, 200)[0], at(264, 200)[0]],
+      };
+    });
+    assert(effectSizes.w === 400 && effectSizes.h === 300, `Save at 1/4 with effects wrote ${effectSizes.w} × ${effectSizes.h}`);
+    assert(effectSizes.blurred > 40, `the saved blur sampled the wrong pixels: warmth ${effectSizes.blurred}`);
+    assert(effectSizes.pixelated > 40, `the saved pixelate sampled the wrong pixels: warmth ${effectSizes.pixelated}`);
+    assert(Math.abs(effectSizes.plain) < 30, `the saved plain area changed: warmth ${effectSizes.plain}`);
+    assert(effectSizes.blocks[0] === effectSizes.blocks[1], "the saved pixelate did not make a block");
+    assert(effectSizes.stripes[0] !== effectSizes.stripes[1], "the saved image lost detail outside the effects");
+    assert(effectSizes.erased[0]! < 60 && effectSizes.erased[1]! > 190, `the saved eraser shifted the scene: ${effectSizes.erased.join("/")}`);
+    await effects.close();
 
     // A hairline can be picked up a few screen pixels away, at the fitted zoom.
     await clearCanvas();
@@ -902,6 +1259,27 @@ async function main(): Promise<void> {
       await page.waitForTimeout(40);
     }
     assert(await layerCount() === 1, `merge on made ${await layerCount()} layers`);
+
+    // A merged layer holds separate strokes: the second is not joined to the end of the first by a
+    // line, so the white band between them stays clean.
+    await clearCanvas();
+    const bandY = box.y + box.height * 0.85;
+    for (const from of [0.1, 0.5]) {
+      await page.mouse.move(box.x + box.width * from, bandY); await page.mouse.down();
+      await page.mouse.move(box.x + box.width * (from + 0.1), bandY, { steps: 5 }); await page.mouse.up();
+      await page.waitForTimeout(60);
+    }
+    assert(await layerCount() === 1, `two merged strokes made ${await layerCount()} layers`);
+    const gapInk = await page.evaluate(() => {
+      const canvas = document.querySelector("canvas") as HTMLCanvasElement;
+      const g = canvas.getContext("2d")!;
+      const x = Math.round(canvas.width * 0.22), y = Math.round(canvas.height * 0.80);
+      const d = g.getImageData(x, y, Math.round(canvas.width * 0.26), Math.round(canvas.height * 0.10)).data;
+      let ink = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i]! < 200 || d[i + 1]! < 200 || d[i + 2]! < 200) ink += 1;
+      return ink;
+    });
+    assert(gapInk === 0, `the merged strokes were joined: ${gapInk} ink pixels in the gap`);
     await page.uncheck("#merge-strokes");
     for (const x of [120, 160]) {
       await page.mouse.move(box.x + x, box.y + 160); await page.mouse.down();

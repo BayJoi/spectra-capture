@@ -18,10 +18,14 @@ async function main(): Promise<void> {
 
     await page.evaluate(() => window.scrollTo(0, 620));
     await Bun.sleep(500);
+    // Sections reveal as they cross the reading band (the observer's rootMargin), so anything
+    // inside that band must already be revealed after a scroll and a settle.
     const hidden = await page.$$eval("[data-reveal]", (nodes) =>
       nodes.filter((node) => {
         const r = node.getBoundingClientRect();
-        return r.top < innerHeight && r.bottom > 0 && !node.classList.contains("is-in");
+        const bandTop = innerHeight * 0.35;
+        const bandBottom = innerHeight * 0.45;
+        return r.top < bandBottom && r.bottom > bandTop && !node.classList.contains("is-in");
       }).length,
     );
     assert(hidden === 0, `${hidden} in-view elements are still hidden after scrolling`);

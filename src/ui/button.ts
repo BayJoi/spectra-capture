@@ -72,7 +72,7 @@ export function hydrateButton(control: HTMLElement): void {
 /** Upgrades all matching controls already in the document. */
 export function hydrateButtons(root: ParentNode = document): void {
   const selector = [
-    "button.primary", "button.ghost", "button.swap", "button.tab", "button.dd-button",
+    "button.primary", "button.ghost", "button.swap", "button.tab", "button.sub-tab", "button.dd-button",
     "button.tool", "button.swatch", "button.select-ctl", "button.ctl", ".segment button",
     ".btn-row button", "a.help-link", "a.cta",
   ].join(", ");

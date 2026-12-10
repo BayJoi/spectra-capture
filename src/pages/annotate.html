@@ -28,6 +28,15 @@
           <button type="button" class="ghost icon-btn" id="clear" aria-label="Clear all annotations" title="Clear all" disabled>
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M6 4V2h4v2M4 4l1 10h6l1-10" /></svg><span>Clear</span>
           </button>
+          <div class="mast-export" id="mast-export" hidden>
+            <label class="sr-only" for="export-format">File format</label>
+            <select id="export-format" class="mast-select">
+              <option value="png">PNG</option>
+              <option value="jpeg">JPEG</option>
+            </select>
+            <label class="sr-only" for="export-quality">JPEG quality</label>
+            <input id="export-quality" type="range" class="sc-range mast-range" min="30" max="100" value="92" hidden />
+          </div>
           <button type="button" class="primary icon-btn" id="save" aria-label="Save annotated image" title="Save (Enter)" disabled>
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h9l3 3v9H2z" /><path d="M5 2v5h6V2M5 14V9h6v5" /></svg><span>Save</span>
           </button>
@@ -79,10 +88,19 @@
           <footer class="footbar">
             <p class="dims" id="dims">Loading…</p>
             <p class="status" id="status"><svg class="tick" viewBox="0 0 16 16" aria-hidden="true"><polyline points="2,8.5 6,12.5 14,3.5" /></svg><span id="status-text">Ready</span></p>
-            <label class="keep-open"><input type="checkbox" id="keep-open" /> Keep editor open</label>
+            <label class="keep-open"><input type="checkbox" id="keep-open" aria-describedby="close-in" /> Keep editor open</label>
+            <span class="close-in" id="close-in"></span>
             <label class="keep-open one-shot-toggle" title="After a shape or text is finished, switch back to Select"><input type="checkbox" id="one-shot" checked /> One-shot tools</label>
             <label class="keep-open" title="Keep quick pen, highlight and erase strokes on one layer; off gives every stroke its own layer"><input type="checkbox" id="merge-strokes" checked /> Merge strokes</label>
             <label class="keep-open guides-toggle" title="Rulers along the capture edges and snapping to edges and centres"><input type="checkbox" id="guides-on" checked /> Guides</label>
+            <span class="preview-field">
+              <span class="preview-label" id="preview-label" title="Paint the editor at a lower resolution so a large capture stays smooth. Save and Copy always write the full image.">Preview</span>
+              <span class="select-wrap preview-select">
+                <button type="button" class="select-ctl" id="preview-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="preview-list" aria-labelledby="preview-label preview-value" title="Paint the editor at a lower resolution so a large capture stays smooth. Save and Copy always write the full image."><b id="preview-value">Full</b><i aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg></i></button>
+                <ul class="dd-panel" id="preview-list" role="listbox" aria-labelledby="preview-label" aria-describedby="dims" hidden></ul>
+              </span>
+              <input type="text" id="preview-percent" inputmode="numeric" maxlength="3" value="50" aria-label="Preview percent, 20 to 100" hidden />
+            </span>
             <div class="zoom" role="group" aria-label="Canvas zoom">
               <button type="button" class="ctl icon" id="zoom-out" aria-label="Zoom out" title="Zoom out (−)">
                 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10" /></svg>

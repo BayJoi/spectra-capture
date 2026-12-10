@@ -7,3 +7,15 @@ export function el<T extends HTMLElement>(id: string): T {
   if (!node) throw new Error(`Missing element #${id}`);
   return node as T;
 }
+
+/** Runs `callback` once per animation frame while the window is resized, not once per event. */
+export function onResize(callback: () => void): void {
+  let frame = 0;
+  window.addEventListener("resize", () => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      callback();
+    });
+  });
+}

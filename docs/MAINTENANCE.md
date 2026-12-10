@@ -4,7 +4,8 @@ Use this every time a feature is added, removed or changed. The rule is simple: 
 
 ## 1. Version numbers
 
-1. Bump `version` in `package.json` and in `public/manifest.json`.
+1. Bump `version` in `package.json` and in `public/manifest.json`. The compatibility unit test fails
+   until the same version is in `README.md`, `INSTALL.txt`, `src/help/help.html` and `docs/TESTING.md`.
 2. If the behaviour or a limitation changed, update the version strings in `README.md`, `INSTALL.txt`, `src/help/help.html`, `docs/TESTING.md`, `docs/SECURITY.md`, `docs/assets/banner.svg` and `development/tests/integration/README.md`.
 
 ## 2. Code and tests
@@ -12,8 +13,12 @@ Use this every time a feature is added, removed or changed. The rule is simple: 
 1. Run `bun run typecheck` (strict, including unused-code checks).
 2. Add or update a unit test in `development/tests/unit/` for any pure logic change.
 3. Add or update a Playwright test in `development/tests/playwright/` for any UI or browser behaviour change.
-4. Run `bun test` and `bun run check` — the build must validate.
-5. Run `bun run verify` for every Playwright suite, or run the suites individually while iterating.
+4. Keep `development/tests/unit/compatibility.test.ts` green: a new page element or a new page needs
+   its id and its file in the places that test reads. A renamed id fails it before the browser does.
+5. Run `bun test` and `bun run check` — the build must validate.
+6. Run `bun run verify` for every Playwright suite, or run the suites individually while iterating.
+7. Run `bun run e2e` with `CHROME_PATH` set; `bun run e2e:capture` alone proves one capture still
+   reaches a PNG of the exact size on disk.
 
 ## 3. Screenshots
 
@@ -53,6 +58,7 @@ root of `dist/` as `THIRD_PARTY_LICENSES.txt`.
 bun install
 bun run build:dev   # typecheck + tests + build + validation + Playwright + screenshots
 bun run build:user  # confirm the dependency-free user build still works
+CHROME_PATH=... bun run e2e   # real browser, real extension, a real PNG on disk
 git diff --stat     # confirm docs and screenshots are in the change
 ```
 

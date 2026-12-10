@@ -26,7 +26,6 @@
   --accent-ink: #a5331f;
   --on-accent: #fbf7ee;
   --indigo: #23406b;
-  --on-indigo: #fbf7ee;
   --btn: #2e2118;
   --on-btn: #f7f2e6;
   --ok: #3e5a2a;
@@ -39,11 +38,7 @@
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   /* One timing scale so the whole interface slows down or speeds up together. */
   --ease-spring: cubic-bezier(.2, .8, .2, 1);
-  --t-press: 240ms;
-  --t-state: 420ms;
   --t-sheen: 1800ms;
-  --t-page: 560ms;
-  --t-loop: 4000ms;
   /* Sweeps. White reads on ink-toned primary buttons; on cream surfaces it disappears, so cream
      buttons use a vermilion ink sheen instead. Both are narrow bands, not a wide white wash. */
   --shimmer: rgba(255, 255, 255, .42);

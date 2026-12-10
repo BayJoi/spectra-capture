@@ -8,17 +8,20 @@ import { PROTOCOL_VERSION, type CommandSender } from "../capture/debugger-sessio
 import { createLogger } from "../shared/log";
 import { createSessionLogSink, readJob, writeJob } from "../shared/job-store";
 import { chromeKv } from "../shared/kv";
-import type { JobState } from "../shared/types";
+import { notifyFailure } from "../shared/notify";
+import type { CaptureMode, JobState } from "../shared/types";
+import { DEFAULT_PREFS, captureOptionsFromPrefs, loadPrefs } from "../settings/settings-store";
 import { createBackground } from "./background-core";
 
 const session = chromeKv((chrome.storage.session ?? chrome.storage.local) as chrome.storage.StorageArea);
+const local = chromeKv(chrome.storage.local);
 const log = createLogger(createSessionLogSink(session));
 
 const env: CaptureEnv = {
   transport: chromeTransport,
   async getActiveTab() {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true, windowType: "normal" });
-    return tab ? { id: tab.id, url: tab.url } : undefined;
+    return tab ? { id: tab.id, url: tab.url, title: tab.title } : undefined;
   },
   watchNavigation: watchTabNavigation,
   setZoom: (tabId, factor) => chrome.tabs.setZoom(tabId, factor),
@@ -30,7 +33,7 @@ const env: CaptureEnv = {
   timeouts: DEFAULT_TIMEOUTS,
 };
 
-createBackground({
+const controller = createBackground({
   session,
   env,
   recover: async (job) => {
@@ -55,6 +58,49 @@ createBackground({
     }
     await chromeTransport.detach(tabId).catch(() => undefined);
   },
+});
+
+/**
+ * Keyboard shortcuts capture without opening the popup. The saved options are used, with the mode
+ * of the pressed command; a restricted page or a busy worker is reported as a notification, because
+ * there is no popup to show it in. Chrome cannot rebind a shortcut in code: the shortcuts page does it.
+ */
+const COMMAND_MODES: Record<string, CaptureMode | undefined> = {
+  "capture-visible": "viewport",
+  "capture-fullpage": "fullpage",
+  "capture-region": "region",
+  "capture-element": "element",
+  // The saved mode, so a command with no mode of its own still starts a capture.
+  "capture-last": undefined,
+};
+
+async function runCommand(command: string): Promise<void> {
+  if (!Object.prototype.hasOwnProperty.call(COMMAND_MODES, command)) return;
+  const mode = COMMAND_MODES[command];
+  const prefs = await loadPrefs(local).catch(() => DEFAULT_PREFS);
+  // Pressing the shortcut is the user's own confirmation, so a large capture starts instead of
+  // asking for a second press: with no popup open the "press the button again" prompt could
+  // never be answered, and the job would be left waiting for good.
+  const options = captureOptionsFromPrefs(prefs, mode ?? prefs.mode, true);
+  // A shortcut has no popup, so the browser's modal Save As dialog would open out of nowhere and
+  // hold the whole capture, its debugger session and its offscreen helper until it was answered;
+  // pressing the key again only piled up more windows. A shortcut saves straight to Downloads
+  // instead, and the notification says where the file went.
+  options.saveAs = false;
+  const active = await env.getActiveTab();
+  const tab = typeof active?.id === "number"
+    ? { id: active.id, url: active.url, title: active.title }
+    : undefined;
+  const started = await controller
+    .start(options, tab)
+    .catch(() => ({ ok: false as const, code: "UNKNOWN" as const }));
+  if (started.ok) return;
+  log.warn(en.logs.commandFailed(started.code));
+  await notifyFailure(started.code);
+}
+
+chrome.commands.onCommand.addListener((command) => {
+  void runCommand(command);
 });
 
 /** The browser detached the debugger. Forget the tab so recovery never acts on a session that is no longer ours. */

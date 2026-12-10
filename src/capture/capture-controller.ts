@@ -17,6 +17,7 @@ import { checkDimensions, readImageInfoFromBase64 } from "./image-validation";
 export interface ActiveTab {
   id?: number;
   url?: string;
+  title?: string;
   zoom?: number;
 }
 
@@ -144,12 +145,20 @@ export async function runCapture(
   if (check.warning) env.log.warn(check.warning);
 
   const filename = buildFilename(
-    { width: opts.width, height: opts.height, dpr: opts.dpr, mode: opts.mode, format: opts.format },
+    {
+      width: opts.width, height: opts.height, dpr: opts.dpr, mode: opts.mode, format: opts.format,
+      style: opts.filenameStyle, prefix: opts.filePrefix, folder: opts.folder,
+      host: tab?.url, title: tab?.title,
+    },
     env.now(),
   );
   const mime = opts.format === "png" ? "image/png" : "image/jpeg";
   env.report(jobId, { step: en.steps.saving, progress: 5 });
-  if (!opts.annotate) {
+  // Copy only is ignored unless clipboard copy is also on, so a capture is never silently
+  // thrown away: it always either saves, copies, opens the editor or opens the copy page.
+  const copyOnly = opts.copyToClipboard && opts.copyOnly;
+  const saved = !opts.annotate && !copyOnly;
+  if (saved) {
     await env.saveImage(jobId, captured.data, mime, filename, opts.saveAs);
     env.log.success(en.logs.saved(filename, check.info.width, check.info.height));
   }
@@ -159,9 +168,13 @@ export async function runCapture(
     await openImagePage(jobId, captured.data, mime, filename, "annotate");
     env.log.info(en.logs.annotateOpened);
   }
-  if (opts.copyToClipboard) {
+  // With Copy only and Annotate on, the editor copies instead, so no copy page is opened.
+  if (opts.copyToClipboard && !(opts.annotate && copyOnly)) {
     await openImagePage(jobId, captured.data, mime, filename, "copy");
-    env.log.info(en.logs.copied);
+    env.log.info(copyOnly ? en.logs.copiedOnly : en.logs.copied);
+  }
+  if (copyOnly && !opts.annotate) {
+    env.report(jobId, { copied: true, step: en.steps.copiedOnly, progress: 5 });
   }
   env.log.info(en.logs.finished(Math.round(performance.now() - startedAt)));
   return { filename, width: check.info.width, height: check.info.height };

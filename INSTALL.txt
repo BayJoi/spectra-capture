@@ -1,4 +1,4 @@
-SPECTRA CAPTURE 0.8.0 - INSTALL GUIDE
+SPECTRA CAPTURE 0.8.2 - INSTALL GUIDE
 =====================================
 
 Spectra Capture is a free browser extension for Chromium browsers (Chrome, Edge,
@@ -108,12 +108,6 @@ PLAYWRIGHT - DO YOU NEED IT?
     DEVELOPER build - the full source plus bun install, Playwright and the
                       test/screenshot commands listed above.
 
-ABOUT bun.lock
-  bun.lock pins the developer dependency versions so builds are reproducible.
-  It is NOT needed for the user build or for the built zip, and it is not
-  shipped in the prebuilt release. If it is missing, "bun install" recreates
-  it. Keeping it in the developer source is recommended.
-
 
 LOAD IT IN YOUR BROWSER
 -----------------------
@@ -141,11 +135,15 @@ TAKE YOUR FIRST PICTURE
 3. Pick a preset, or type a width and height.
 4. On page 2 you can also choose Area (drag a rectangle) or Element
    (pick one button, card or section). Press CAPTURE, then choose on the page.
-5. On page 3, SETTINGS, you can set a delay, hide sticky elements,
-   Save As (on by default, so every capture asks where it goes), clipboard
-   copy, annotation, save notifications and the picker timeout (off by
-   default, so picking never expires). Picker motion follows the Motion
-   switch on page 2.
+5. On page 3, SETTINGS, the options are in three short groups: CAPTURE,
+   FILES and KEYS. CAPTURE holds the delay, hiding sticky elements, Save As
+   (on by default, so every capture asks where it goes), clipboard copy,
+   annotation, save notifications and the picker timeout (off by default, so
+   picking never expires). FILES names the saved file: pick a style, type
+   your own start in Start with (typing there selects My own start), and
+   Save in a folder to write into Downloads/Spectra. KEYS lists the four
+   keyboard shortcuts. An indented switch folds away while its parent is
+   off. Picker motion follows the Motion switch on page 2.
    With Annotate on, the capture opens in a new-tab editor. Pick a tool and
    drag on the image. Select a mark to edit its colour, fill, width, dash,
    opacity, blend mode, typography and text shadow (presets plus offsets,
@@ -153,6 +151,9 @@ TAKE YOUR FIRST PICTURE
    hide, lock, duplicate and reorder marks. Arrowheads are choosable. Delete
    removes a mark, Ctrl+Z / Ctrl+Shift+Z undo and redo, and Save writes a PNG
    with "-annotated" added. Number keys 1-9 switch tools; Escape returns to Select.
+   The footer's Preview menu paints the editor at Full, 1/2, 1/3, 1/4 or a custom
+   percentage, so a large capture stays smooth; Save still writes the full-size
+   image. Preview, Blend and Font answer Up/Down, Home/End, Enter and Escape.
 6. A "debugging" banner appears for a moment. Leave it alone.
 7. Spectra Capture asks where to save unless you turned Save As off on page 3.
    A system notification confirms the saved file unless you turned
@@ -214,20 +215,17 @@ development, assets, brand, licenses).
 
   node_modules/   installed dev dependencies - recreated by "bun install"
   dist/           generated extension - recreated by a build
-  bun.lock        optional lockfile - recreated by "bun install" (delete only
-                  if you want dependency versions re-resolved)
 
-Delete exactly those three items with a specific command - never a wildcard.
+Delete exactly those two items with a specific command - never a wildcard.
 
   macOS / Linux:
-      rm -rf node_modules dist bun.lock
+      rm -rf node_modules dist
 
   Windows (PowerShell):
-      Remove-Item -Recurse -Force node_modules, dist, bun.lock -ErrorAction SilentlyContinue
+      Remove-Item -Recurse -Force node_modules, dist -ErrorAction SilentlyContinue
 
   Windows Command Prompt (cmd.exe):
       rmdir /s /q node_modules dist
-      del bun.lock
 
   NOTE: Get-ChildItem, Remove-Item, Select-String and Compress-Archive are
   PowerShell commands. If you are in cmd.exe (the plain C:\> prompt), use the

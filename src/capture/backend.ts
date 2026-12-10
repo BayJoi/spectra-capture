@@ -111,7 +111,11 @@ export class ChromiumBackend implements CaptureBackend {
     }
 
     // Optional page effects. Each registers its own undo step so the page is left untouched.
-    if (opts.hideFixed) {
+    // "After the first screen" only changes Full page: its first screen is kept as it is and the
+    // repeats are hidden after it. Visible, Area and Element have a single screen, so keeping them
+    // would mean hiding nothing at all; they keep the plain Hide sticky elements behaviour.
+    const hideAfterFirst = opts.hideFixed && opts.hideFixedAfterFirstScreen && opts.mode === "fullpage";
+    if (opts.hideFixed && !hideAfterFirst) {
       stage(ctx, en.steps.effects, 3);
       const undo = await applyHideFixed(cdp);
       ctx.cleanup.add("restore-fixed", undo);
@@ -133,7 +137,7 @@ export class ChromiumBackend implements CaptureBackend {
       // safety net for CDP (24 h, well under setTimeout's 32-bit limit), not a user-facing timeout.
       const pickMs = opts.pickTimeout ? 60_000 : 86_400_000;
       const region = await withTimeout(
-        pickRegion(cdp, kind, { motion: opts.overlayMotion }, pickMs),
+        pickRegion(cdp, kind, { motion: opts.overlayMotion, padding: opts.padding }, pickMs),
         pickMs + 5_000,
         en.labels.browserStep,
       );
@@ -188,10 +192,12 @@ export class ChromiumBackend implements CaptureBackend {
     const pixels = Math.round(opts.width * opts.dpr) * Math.round(cssHeight * opts.dpr);
     const outH = Math.round(cssHeight * opts.dpr);
     // A tall page can be captured in tiles and stitched locally when it exceeds the single-shot cap.
+    // "After the first screen" needs the same path even for a page below that cap: a single
+    // full-page shot cannot keep the first screen and hide only the repeats.
+    const firstScreenSplit = hideAfterFirst && cssHeight > opts.height + 1;
     if (
-      outH > LIMITS.maxOutputSide &&
+      (outH > LIMITS.maxOutputSide || firstScreenSplit) &&
       pixels <= LIMITS.maxOutputPixels &&
-      opts.format === "png" &&
       typeof OffscreenCanvas !== "undefined"
     ) {
       // The tiled path returns before the normal assessment below; apply the same large-capture
@@ -201,7 +207,19 @@ export class ChromiumBackend implements CaptureBackend {
       }
       stage(ctx, en.steps.capturing, 4);
       const result = await withTimeout(
-        captureTiledFullPage(cdp, opts.width, cssHeight, opts.dpr),
+        captureTiledFullPage(cdp, opts.width, cssHeight, opts.dpr, hideAfterFirst
+          ? {
+            // One screen first, so a sticky header appears once at the top of the page.
+            firstScreenCssHeight: opts.height,
+            format: opts.format,
+            quality: opts.quality,
+            afterFirstScreen: async () => {
+              const undo = await applyHideFixed(cdp);
+              ctx.cleanup.add("restore-fixed", undo);
+              env.log.info(en.logs.fixedHiddenAfterFirst);
+            },
+          }
+          : undefined),
         timeouts.capture * 4,
         en.labels.capture,
       );

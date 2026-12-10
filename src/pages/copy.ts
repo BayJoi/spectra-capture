@@ -2,15 +2,18 @@
  * Copy page: reads the pending capture from the shared single-use IndexedDB record and writes it to
  * the system clipboard as image/png. A JPEG source is converted through a canvas first, because
  * Chromium's clipboard only accepts PNG for image writes. Save is offered as a fallback on any
- * failure.
+ * failure. The tab closes only after a countdown that the user can see and stop.
  */
 
 export {};
 
+import { closeCountdown } from "../shared/auto-close";
 import { base64ToBlob } from "../shared/base64";
+import { saveBlob } from "../shared/download-wait";
+import { applyMotionPreference } from "../shared/motion-pref";
 import { el } from "../shared/dom";
 import { readPendingImage, type PendingImage } from "../shared/pending-image";
-import { safeDownloadName } from "../validation/filename";
+import { safeDownloadPath } from "../validation/filename";
 
 type StatusState = "loading" | "success" | "error" | "empty";
 
@@ -21,50 +24,41 @@ const statusTitle = el<HTMLElement>("status-title");
 const statusDetail = el<HTMLElement>("status-detail");
 const statusLive = el<HTMLElement>("status-live");
 const keepOpen = el<HTMLInputElement>("keep-open");
+const closeHint = el<HTMLElement>("close-hint");
 const retryBtn = el<HTMLButtonElement>("retry-copy");
 const downloadBtn = el<HTMLButtonElement>("download");
 
 let pending: PendingImage | null = null;
 let blob: Blob | null = null;
 let thumbUrl: string | null = null;
-let closed = false;
+/**
+ * Counts down to closing this tab. Only an untouched page is closed: a click or a key cancels the
+ * countdown for good, and the checkbox is read again at zero, so the tab never vanishes under the
+ * user's hands and "Keep this tab open" is always reachable.
+ */
+const closeTimer = closeCountdown({
+  tick: (seconds) => {
+    closeHint.textContent = `This tab closes in ${seconds} s. Tick Keep this tab open to stay.`;
+  },
+  stay: () => {
+    closeHint.textContent = "This tab stays open.";
+  },
+  keepOpen: () => keepOpen.checked,
+});
 
-/** Re-encodes any image blob as a PNG, which is the only image type the clipboard accepts. */
+/**
+ * Re-encodes any image blob as a PNG, which is the only image type the clipboard accepts.
+ * createImageBitmap is part of every Chromium this extension can load, so there is no Image fallback.
+ */
 async function toPng(source: Blob): Promise<Blob> {
   const canvas = document.createElement("canvas");
-  let width = 0;
-  let height = 0;
-
-  if (typeof createImageBitmap === "function") {
-    const bitmap: ImageBitmap = await createImageBitmap(source);
-    width = bitmap.width;
-    height = bitmap.height;
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("No 2D canvas context");
-    ctx.drawImage(bitmap, 0, 0);
-    bitmap.close();
-  } else {
-    const url = URL.createObjectURL(source);
-    try {
-      const image = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => resolve(img);
-        img.onerror = () => reject(new Error("Image decode failed"));
-        img.src = url;
-      });
-      width = image.naturalWidth;
-      height = image.naturalHeight;
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) throw new Error("No 2D canvas context");
-      ctx.drawImage(image, 0, 0);
-    } finally {
-      URL.revokeObjectURL(url);
-    }
-  }
+  const bitmap = await createImageBitmap(source);
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("No 2D canvas context");
+  ctx.drawImage(bitmap, 0, 0);
+  bitmap.close();
 
   return await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((result) => {
@@ -87,17 +81,10 @@ function formatBytes(size: number): string {
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** Closes this tab after a short pause on success, unless the user asked to keep it open. */
-async function closeSoon(delay = 2500): Promise<void> {
-  await new Promise<void>((resolve) => setTimeout(resolve, delay));
-  if (keepOpen.checked || closed) return;
-  closed = true;
-  try {
-    const tab = await chrome.tabs.getCurrent();
-    if (typeof tab?.id === "number") await chrome.tabs.remove(tab.id);
-  } catch {
-    // The user may have closed the tab already; nothing else to do.
-  }
+/** Starts counting down to closing this tab, unless the user already asked to keep it open. */
+function closeWhenDone(): void {
+  if (keepOpen.checked) return;
+  closeTimer.start();
 }
 
 async function doCopy(): Promise<void> {
@@ -108,8 +95,10 @@ async function doCopy(): Promise<void> {
     const png = blob.type === "image/png" ? blob : await toPng(blob);
     await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
     setStatus("success", "Copied to clipboard", "You can paste it anywhere with Ctrl+V.");
-    void closeSoon(2500);
+    closeWhenDone();
   } catch {
+    // Nothing was copied, so nothing counts down: the page stays open for the Save button.
+    closeHint.textContent = "This tab stays open.";
     setStatus("error", "Couldn't copy — use Save instead", "The browser blocked clipboard access. Save the image with the button below.");
   } finally {
     retryBtn.disabled = false;
@@ -118,81 +107,36 @@ async function doCopy(): Promise<void> {
 
 async function doDownload(): Promise<void> {
   if (!blob) return;
-  const url = URL.createObjectURL(blob);
   downloadBtn.disabled = true;
   setStatus("loading", "Saving…", "Writing the image to your Downloads folder");
-  let id: number;
-  try {
-    id = await chrome.downloads.download({
-      url,
-      filename: safeDownloadName(pending?.filename ?? "spectra-capture.png"),
-      conflictAction: "uniquify",
-      saveAs: false,
-    });
-  } catch {
-    URL.revokeObjectURL(url);
-    downloadBtn.disabled = false;
+  // Report what the download actually did: a started download is not a saved file.
+  const outcome = await saveBlob(blob, safeDownloadPath(pending?.filename ?? "spectra-capture.png"), 30_000);
+  downloadBtn.disabled = false;
+  if (outcome === "start-failed") {
     setStatus("error", "Could not save", "Check your download settings and try again.");
     return;
   }
-
-  // Report what the download actually did: a started download is not a saved file. The timeout is
-  // the neutral case (Chrome kept the transfer going past 30 s, or the listener missed it).
-  const outcome = await new Promise<"complete" | "failed" | "pending">((resolve) => {
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (state: "complete" | "failed" | "pending"): void => {
-      if (settled) return;
-      settled = true;
-      chrome.downloads.onChanged.removeListener(onChange);
-      clearTimeout(timer);
-      resolve(state);
-    };
-    const onChange = (delta: chrome.downloads.DownloadDelta): void => {
-      if (delta.id !== id) return;
-      const state = delta.state as { current?: string } | undefined;
-      if (state?.current === "complete") finish("complete");
-      else if (state?.current === "interrupted") finish("failed");
-    };
-    chrome.downloads.onChanged.addListener(onChange);
-    timer = setTimeout(() => finish("pending"), 30000);
-  });
-
-  downloadBtn.disabled = false;
   if (outcome === "failed") {
-    URL.revokeObjectURL(url);
     setStatus("error", "Could not save", "The download was interrupted. Try again, or use Copy instead.");
     return;
   }
-  // Revoke as soon as the download reports completion, with a long safety fallback.
-  setTimeout(() => URL.revokeObjectURL(url), outcome === "complete" ? 1000 : 60000);
   if (outcome === "complete") setStatus("success", "Saved to Downloads", "The image was saved instead of copied.");
   else setStatus("success", "Saving to Downloads…", "Your browser is still writing the file; check your Downloads folder.");
-}
-
-async function applyMotion(): Promise<void> {
-  let motionOn = true;
-  try {
-    const stored = await chrome.storage.local.get("prefs");
-    const prefs = stored["prefs"] as Record<string, unknown> | undefined;
-    if (prefs && prefs["motion"] === false) motionOn = false;
-  } catch {
-    // Defaults already applied in the markup.
-  }
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  document.documentElement.dataset.motion = motionOn && !reduced ? "on" : "off";
 }
 
 function wire(): void {
   retryBtn.addEventListener("click", () => void doCopy());
   downloadBtn.addEventListener("click", () => void doDownload());
+  keepOpen.addEventListener("change", () => {
+    if (keepOpen.checked) closeTimer.cancel();
+  });
   window.addEventListener("pagehide", () => {
     if (thumbUrl) URL.revokeObjectURL(thumbUrl);
   });
 }
 
 async function init(): Promise<void> {
-  await applyMotion();
+  await applyMotionPreference();
 
   try {
     pending = await readPendingImage("copy");
@@ -200,6 +144,7 @@ async function init(): Promise<void> {
     pending = null;
   }
   if (!pending) {
+    closeHint.hidden = true;
     setStatus("empty", "No image to copy", "Go back to the popup and capture a screenshot first.");
     return;
   }

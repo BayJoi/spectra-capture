@@ -1,3 +1,4 @@
+import { en } from "../i18n/en";
 import type { LogEntry, LogLevel } from "../shared/types";
 import { pulse } from "./motion";
 
@@ -28,14 +29,24 @@ export class ConsolePanel {
     this.empty = root.querySelector<HTMLElement>("#log-empty")!;
     root.querySelector<HTMLButtonElement>("#log-clear")!.addEventListener("click", () => handlers.onClear());
     root.querySelector<HTMLButtonElement>("#log-copy")!.addEventListener("click", () => {
-      handlers.onCopy(this.entries.map((e) => `${clock(e.time)} ${TAG[e.level]} ${e.message}`).join("\n"));
+      const lines = this.entries.map((e) => {
+        const count = e.count && e.count > 1 ? ` (${en.ui.repeated(e.count)})` : "";
+        return `${clock(e.time)} ${TAG[e.level]} ${e.message}${count}`;
+      });
+      handlers.onCopy(lines.join("\n"));
     });
+  }
+
+  /** The row's signature: a folded repeat keeps its id but changes its count. */
+  private key(entry: LogEntry): string {
+    return `${entry.id}#${entry.count ?? 1}`;
   }
 
   private row(entry: LogEntry): HTMLLIElement {
     const item = document.createElement("li");
     item.className = `log-row level-${entry.level}`;
     item.dataset.id = entry.id;
+    item.dataset.key = this.key(entry);
     const time = document.createElement("time");
     time.textContent = clock(entry.time);
     const tag = document.createElement("span");
@@ -45,14 +56,23 @@ export class ConsolePanel {
     text.className = "log-text";
     text.textContent = entry.message;
     item.append(time, tag, text);
+    if (entry.count && entry.count > 1) {
+      const count = document.createElement("span");
+      count.className = "log-count";
+      count.textContent = en.ui.repeated(entry.count);
+      count.title = en.ui.repeatHint(entry.count);
+      item.append(count);
+    }
     return item;
   }
 
   /** New entries are appended. The list is rebuilt only when it is not a simple extension. */
   render(entries: LogEntry[]): void {
     this.entries = entries;
-    const rendered = Array.from(this.list.children, (li) => (li as HTMLElement).dataset.id);
-    const isAppend = rendered.every((id, i) => entries[i]?.id === id);
+    // A folded repeat keeps the row's place but changes its id and its count, so the row
+    // signature includes both; otherwise a changed count would be skipped as an append.
+    const rendered = Array.from(this.list.children, (li) => (li as HTMLElement).dataset.key ?? "");
+    const isAppend = rendered.every((key, i) => entries[i] !== undefined && this.key(entries[i]!) === key);
     if (!isAppend) this.list.replaceChildren();
     for (const entry of entries.slice(isAppend ? rendered.length : 0)) this.list.append(this.row(entry));
 

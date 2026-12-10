@@ -1,3 +1,4 @@
+import { en } from "../i18n/en";
 import { loadPrefs } from "../settings/settings-store";
 import { chromeKv } from "./kv";
 
@@ -30,5 +31,23 @@ export async function notifySaved(downloadId: number, filename: string): Promise
     });
   } catch {
     // Notifications are optional feedback, never a reason to fail a save.
+  }
+}
+
+/**
+ * Explains a capture that a keyboard shortcut started but could not finish, since nothing else is
+ * visible without the popup. Errors are always reported: the Save notifications switch only
+ * controls the confirmation after a save. A notification failure is still never an error.
+ */
+export async function notifyFailure(code: keyof typeof en.errors): Promise<void> {
+  try {
+    await chrome.notifications.create({
+      type: "basic",
+      iconUrl: chrome.runtime.getURL("icons/icon-48.png"),
+      title: "Spectra Capture — not captured",
+      message: en.errors[code] ?? en.errors.UNKNOWN,
+    });
+  } catch {
+    // The Console still has the entry; a notification is best effort.
   }
 }

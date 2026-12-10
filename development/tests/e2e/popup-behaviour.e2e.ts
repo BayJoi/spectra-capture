@@ -7,7 +7,7 @@
  */
 import { join } from "node:path";
 import { DEFAULT_PREFS } from "../../../src/settings/settings-store";
-import { DevToolsTransport, launchBrowser, openPage } from "./devtools";
+import { clearProfile, createChecks, openBrowserPage, popupStub, serveFolder, tempProfile } from "./devtools";
 
 const binary = process.env.CHROME_PATH;
 if (!binary) {
@@ -16,39 +16,12 @@ if (!binary) {
 }
 
 const DIST = process.env.SPECTRA_DIST ?? join(import.meta.dir, "../../../dist");
-const server = Bun.serve({
-  port: 0,
-  async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (path.includes("..")) return new Response("not found", { status: 404 });
-    const file = Bun.file(join(DIST, path === "/" ? "popup.html" : path));
-    return (await file.exists()) ? new Response(file) : new Response("not found", { status: 404 });
-  },
-});
-
-const stub = `(() => {
-  window.__sent = [];
-  const make = (data) => ({
-    async get(key) { const out = {}; for (const k of Array.isArray(key) ? key : [key]) if (data[k] !== undefined) out[k] = data[k]; return out; },
-    async set(items) { Object.assign(data, items); },
-  });
-  window.chrome = {
-    storage: { local: make({ prefs: ${JSON.stringify(DEFAULT_PREFS)} }), session: make({}), onChanged: { addListener() {} } },
-    runtime: { onMessage: { addListener() {} }, sendMessage: async (message) => { window.__sent.push(message); return { ok: true, jobId: "test" }; }, getURL: (p) => p },
-    tabs: {
-      create() {},
-      query: async () => [{ id: 1, url: "https://example.com/" }],
-      getZoom: async () => 1,
-      setZoom: async () => undefined,
-    },
-  };
-})();`;
+const server = serveFolder(DIST);
+const stub = popupStub(DEFAULT_PREFS);
 
 const port = 9750 + Math.floor(Math.random() * 100);
-const browser = await launchBrowser(binary, port, join(import.meta.dir, "../../../.e2e-popup-profile"));
-const transport = new DevToolsTransport(new Map([[1, await openPage(browser.browser, port)]]));
-await transport.attach(1);
-const send = <T>(method: string, params: Record<string, unknown> = {}) => transport.send<T>(1, method, params);
+const profile = tempProfile("popup");
+const { browser, transport, send } = await openBrowserPage(binary, port, profile);
 
 await send("Page.enable");
 await send("Page.addScriptToEvaluateOnNewDocument", { source: stub });
@@ -66,11 +39,7 @@ async function page<T>(script: string): Promise<T> {
 }
 const pause = (ms = 650): Promise<void> => Bun.sleep(ms);
 
-interface Check { name: string; pass: boolean; detail: string }
-const checks: Check[] = [];
-const check = (name: string, pass: boolean, detail: string): void => {
-  checks.push({ name, pass, detail });
-};
+const { checks, check } = createChecks();
 
 // 1. Presets fill the size, density, and ratio.
 await page(`const s = document.getElementById('preset'); s.value = 'uhd6k'; s.dispatchEvent(new Event('change')); return {};`);
@@ -160,4 +129,5 @@ transport.detach(1);
 browser.browser.close();
 browser.stop();
 server.stop();
+await clearProfile(profile);
 process.exit(failed === 0 ? 0 : 1);

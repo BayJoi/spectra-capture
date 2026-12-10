@@ -21,7 +21,7 @@
       </header>
 
       <section class="preview" aria-label="Image preview">
-        <div class="preview-inner" id="preview-inner">
+        <div class="preview-inner">
           <img id="thumb" alt="Preview of the captured screenshot" />
           <p class="preview-meta" id="preview-meta"></p>
         </div>
@@ -42,10 +42,10 @@
 
       <div class="options">
         <label class="check">
-          <input id="keep-open" type="checkbox" />
+          <input id="keep-open" type="checkbox" aria-describedby="close-hint" />
           <span>Keep this tab open</span>
         </label>
-        <p class="hint">This tab closes automatically once the image is copied.</p>
+        <p class="hint" id="close-hint">This tab closes after a countdown unless you keep it open.</p>
       </div>
 
       <footer class="actions">

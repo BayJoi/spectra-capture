@@ -6,7 +6,7 @@
 
 **Screenshots at any viewport size, aspect ratio and pixel density — without DevTools or a high-resolution screen.**
 
-[![version](https://img.shields.io/badge/version-0.8.0-1d1a16?style=flat-square)](package.json)
+[![version](https://img.shields.io/badge/version-0.8.2-1d1a16?style=flat-square)](package.json)
 [![license](https://img.shields.io/badge/license-Apache--2.0-c2402b?style=flat-square)](LICENSE)
 [![build](https://img.shields.io/badge/build-bun%20run%20build-f7f2e6?style=flat-square)](scripts/build.ts)
 [![browsers](https://img.shields.io/badge/browsers-Chromium-23406b?style=flat-square)](docs/COMPATIBILITY.md)
@@ -41,9 +41,15 @@ Spectra Capture is a free, open-source Chromium extension that saves a picture o
 - **Aspect ratios** — lock a ratio while typing, or swap width and height in one click.
 - **Pixel density** — 1×, 1.5×, 2× or 3× output without a HiDPI display.
 - **Four ways to capture** — visible area, full page, a dragged area, or a single element (buttons, cards, images, sections) picked with an animated on-page overlay that never ends up in the image.
+- **Capture from the keyboard** — Alt+Shift+V captures the visible area at your saved size, Alt+Shift+F the full page, Alt+Shift+A a dragged area (Alt+Shift+D on Windows, which claims Alt+Shift+A) and Alt+Shift+E an element, without opening the popup. A fifth command, Capture with the chosen mode, uses the mode you last picked and ships unbound (Not set): Chrome lets an extension suggest only four keys. The Settings tab lists every command with its key and opens the browser's own shortcut page to change one; no context-menu permission is requested.
+- **Element padding and fine picking** — 0–32 px around a picked element, a live W × H tag in Area and Element, arrow-key nudges (1 px, Shift 10) while an area is dragged, and whole-pixel frames so the selection matches the saved image.
+- **Size fields that behave** — Up/Down step the size, Shift steps ten, PageUp/PageDown a hundred, focus selects the value, and pasting `1920x1080@2` fills the size and density at once.
 - **Hover states stay in the shot** — a CSS `:hover` menu or highlight present when an Area or Element pick starts is frozen for the capture, even after the pointer moves away to draw the box. Visible and Full page keep a hover that is present when capture starts. JavaScript-only menus may still need the delay.
-- **Settings tab** — a 3/5/10 s delay for hover states, hiding sticky elements, **Ask where to save** (on by default), clipboard copy, a full annotation editor, a save-notification switch and a picker-timeout switch. Picker motion follows the main Motion switch.
-- **Annotation editor** — ten drawing tools plus Select, split across **Tools** and **Effects** tabs, with a context-sensitive inspector: it shows the active tool's remembered options with tool-specific labels (Pen size, Blur radius, Block size, Highlight size, Font size), or the selected marks' properties when you select them. Painted sliders replace native number inputs, plus typography with a searchable font menu (bundled stack, common desktop families and installed fonts, each row carrying an in-face preview and hover-previewed on the selected text), selectable highlights and double-click text editing. Text has a fully adjustable drop shadow (presets, X/Y offset, blur, opacity, colour); Rect and Ellipse default to an **Overlay** mark style that mirrors the Area/Element picker — dimmed surround, vermilion frame with corner brackets and a hard ink shadow — and switch to **Normal** for a plain stroke, fill, dash and blend. A **PRESETS** row gives every drawing tool named Spectra looks — 40 of them, from Ink, Shu, Aizome, Spotlight, Inset dim, Card, Stamp, Blueprint and Marker to Sumi wash, Sketch, Frame, Tint box, Redact, Heading and Footnote (the eraser has none) — and the field under the chips saves the current style as your own named preset — stored locally, shared by every editor tab, deletable from its chip and applied in one undo step; Blur, Pixelate and Eraser expose strength; Pen, Line, Arrow, Rect, Ellipse, Highlight and Text can blend. One-shot tools select the finished mark and return to Select (switchable). Layers drag to reorder, use Alt+Up/Down, and every step is undoable; dim paints at its layer so marks above it stay bright, its colour is editable, and blur/pixelate/eraser sample the scene beneath them. Geometric shapes get a picker-style creation frame with live W×H; freehand gets no box. Wheel zoom at the pointer, middle-drag pan, Fit/zoom, live preview with cancel, 16 blend modes, and a custom colour picker (saturation/brightness field, hue strip, hex, 24 swatches, persisted recents, eyedropper). Undo/redo covers tool-option and style edits as well as marks; Esc or clicking away finishes text instead of discarding it.
+- **Settings tab, in three short groups** — **Capture**, **Files** and **Keys** are sub-tabs, so nothing has to be found by scrolling one long page. Capture holds a 3/5/10 s delay for hover states, hiding sticky elements (with an **after the first screen** sub-switch for Full page), **Ask where to save** (on by default), clipboard copy with **Copy only** and **choose the format in the editor** sub-switches, a full annotation editor, a save-notification switch and a picker-timeout switch. A sub-switch folds away while its parent is off, so the list stays short. Picker motion follows the main Motion switch.
+- **File names you can always edit** — **Start with** is never disabled: typing in it selects **My own start**, so the text is never silently ignored. Files holds the naming style, that field, **Save in a folder** for Downloads, and a live preview of the next name; Keys lists the four keyboard shortcuts.
+- **Your own file names** — Size and time (the generic default), Site and page title, Time first or My own start, plus an optional folder in Downloads, with a live preview of the next name. The generic default never uses the page.
+- **Editor export choice** — with clipboard copy on, the editor gains a PNG/JPEG select and a JPEG quality slider; **Copy only** turns Save into **Copy**, and copying always re-encodes to PNG.
+- **Annotation editor** — ten drawing tools plus Select, split across **Tools** and **Effects** tabs, with a context-sensitive inspector: it shows the active tool's remembered options with tool-specific labels (Pen size, Blur radius, Block size, Highlight size, Font size), or the selected marks' properties when you select them. Painted sliders replace native number inputs, plus typography with a searchable font menu (bundled stack, common desktop families and installed fonts, each row carrying an in-face preview and hover-previewed on the selected text), selectable highlights and double-click text editing. Text has a fully adjustable drop shadow (presets, X/Y offset, blur, opacity, colour); Rect and Ellipse default to an **Overlay** mark style that mirrors the Area/Element picker — dimmed surround, vermilion frame with corner brackets and a hard ink shadow — and switch to **Normal** for a plain stroke, fill, dash and blend. A **PRESETS** row gives every drawing tool named Spectra looks — 40 of them, from Ink, Shu, Aizome, Spotlight, Inset dim, Card, Stamp, Blueprint and Marker to Sumi wash, Sketch, Frame, Tint box, Redact, Heading and Footnote (the eraser has none) — and the field under the chips saves the current style as your own named preset — stored locally, shared by every editor tab, deletable from its chip and applied in one undo step; Blur, Pixelate and Eraser expose strength; Pen, Line, Arrow, Rect, Ellipse, Highlight and Text can blend. One-shot tools select the finished mark and return to Select (switchable). Layers drag to reorder, use Alt+Up/Down, and every step is undoable; dim paints at its layer so marks above it stay bright, its colour is editable, and blur/pixelate/eraser sample the scene beneath them. Geometric shapes get a picker-style creation frame with live W×H; freehand gets no box. Wheel zoom at the pointer, middle-drag pan, Fit/zoom, a footer **Preview** menu that paints the editor at Full, 1/2, 1/3, 1/4 or a custom percentage so a 4K or 8K capture stays smooth (Save and Copy still write the full image), live preview with cancel, 16 blend modes, and a custom colour picker (saturation/brightness field, hue strip, hex, 24 swatches, persisted recents, eyedropper). Undo/redo covers tool-option and style edits as well as marks; Esc or clicking away finishes text instead of discarding it.
 - **Tall pages** — very long pages are captured in slices and stitched locally. **Load lazy images by
   scrolling** (Full page mode only) scrolls the page to trigger below-the-fold images and reveal
   animations, waits briefly for in-flight images, then restores your original scroll position.
@@ -52,7 +58,8 @@ Spectra Capture is a free, open-source Chromium extension that saves a picture o
   The Reset zoom button changes it permanently if you want.
 - **Safe output** — impossible size/density combinations are disabled in the UI, size gates run before and after capture, and the returned PNG/JPEG header is checked against the expected dimensions.
 - **Precise page detection** — normal `http(s)` pages, localhost and LAN work. Browser pages, extension pages, extension stores and `file://` URLs are refused before capture with a specific explanation; local files get localhost-server instructions instead of a generic failure.
-- **Console** — every step and problem in plain words, with Copy and Clear.
+- **Console** — every step and problem in plain words, with Copy and Clear. A line repeated within a few seconds is counted on one row (`×3`) instead of filling the page, so the line that explains a problem stays visible.
+- **Large captures from the keyboard** — pressing a shortcut is its own confirmation, so a shortcut never waits for a second press that a closed popup could not receive.
 - **Remembered settings** — sizes and motion preference stored locally.
 - **Custom UI** — square edges, hard shadows, bespoke buttons and checkboxes. Every control shares the same press-and-sink click feedback (replayed on every click), sheens stay visible on ink-toned and cream surfaces, and the deliberately unhurried motion respects reduced-motion settings.
 - **Inter everywhere** — one bundled variable font with a full cross-platform system fallback.
@@ -177,6 +184,10 @@ Individual developer commands:
 | `bun run e2e:pw:picker` | Picker cleanup, motion and selection regression checks |
 | `bun run e2e:pw:hover` | CSS hover preservation for Area/Element, Visible and Full page |
 | `bun run e2e:pw:annotate` | Annotation tools, one-shot, shadow, highlights, layers, zoom, save/download and IndexedDB handoff |
+| `bun run e2e:pw:copy` | The copy page countdown and its clipboard, Save and failure paths |
+| `bun run e2e:pw:fixtures` | The seven local fixture pages |
+| `bun run e2e` | Raw-CDP suites; needs `CHROME_PATH` (message flow, popup behaviour, dropdowns, full capture) |
+| `bun run e2e:capture` | The full end-to-end capture on its own: popup → worker → real PNG on disk |
 | `bun run screenshots:pw` | Regenerates every screenshot (and copies them into `dist/`) |
 
 ### Playwright — do you need it?
@@ -186,10 +197,6 @@ For daily use or a user build: **no**. It is used only by `development/tests/pla
 - **User build** — `dist/` only (or the prebuilt zip); no Playwright, no dev dependencies.
 - **Developer build** — the full source plus `bun install`, Playwright and the test/screenshot commands above.
 
-### About `bun.lock`
-
-`bun.lock` pins dev dependency versions so developer builds are reproducible. It is **not** needed for the user build or for the built zip, and it is not shipped in the prebuilt release. If it is missing, `bun install` recreates it automatically; keeping it in the developer source is recommended.
-
 ## Clean reinstall
 
 To rebuild from scratch (system or portable Bun), delete only these generated items — never the source folders:
@@ -198,20 +205,18 @@ To rebuild from scratch (system or portable Bun), delete only these generated it
 | --- | --- |
 | `node_modules/` | installed dev dependencies (recreated by `bun install`) |
 | `dist/` | generated extension (recreated by a build) |
-| `bun.lock` | optional; recreated by `bun install` (delete only to re-resolve versions) |
 
-From the project root, delete exactly these three items — nothing else:
+From the project root, delete exactly these two items — nothing else:
 
 ```sh
 # macOS / Linux
-rm -rf node_modules dist bun.lock
+rm -rf node_modules dist
 
 # Windows PowerShell
-Remove-Item -Recurse -Force node_modules, dist, bun.lock -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force node_modules, dist -ErrorAction SilentlyContinue
 
 # Windows Command Prompt (cmd.exe)
 rmdir /s /q node_modules dist
-del bun.lock
 ```
 
 > **Never use a wildcard delete** (`rm -rf *`, `Remove-Item *`) in the project folder. That would erase
@@ -290,9 +295,8 @@ spectra-capture/
     └── validation/          # dimensions, ratios, filenames
 ```
 
-The root also contains the manifest-independent project files (README, INSTALL, LICENSE, NOTICE,
-CHANGELOG, package.json and bun.lock). CHANGELOG and the release-zip notes are local-only and
-git-ignored.
+The root also contains the manifest-independent project files (README, INSTALL, LICENSE, NOTICE and
+package.json). The release-zip notes are local-only and git-ignored.
 The Inter font licence lives in `licenses/` alongside the third-party licences; the build copies
 both licence texts into `dist/`.
 

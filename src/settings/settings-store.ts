@@ -1,5 +1,16 @@
 import type { KeyValueArea } from "../shared/kv";
-import { isDelay, isDpr, type CaptureMode, type Dpr, type Prefs } from "../shared/types";
+import {
+  FILENAME_PREFIX_LIMIT,
+  FOLDER_LIMIT,
+  MAX_PADDING,
+  isDelay,
+  isDpr,
+  isFilenameStyle,
+  type CaptureMode,
+  type CaptureOptions,
+  type Dpr,
+  type Prefs,
+} from "../shared/types";
 import { LIMITS, parseIntStrict } from "../validation/dimensions";
 import { isRatioId, FREE } from "../validation/ratios";
 import { MAX_SAVED_SIZES, sanitizePreset } from "./presets";
@@ -25,6 +36,14 @@ export const DEFAULT_PREFS: Prefs = {
   annotate: false,
   notifications: true,
   pickTimeout: false,
+  copyOnly: false,
+  editorFormatChoice: false,
+  hideFixedAfterFirstScreen: false,
+  padding: 0,
+  filenameStyle: "size",
+  filePrefix: "",
+  folder: "Spectra",
+  folderOn: false,
 };
 
 /**
@@ -39,6 +58,8 @@ export function sanitizePrefs(raw: unknown): Prefs {
   const width = parseIntStrict(r.width, LIMITS.minCss, LIMITS.maxCssWidth);
   const height = parseIntStrict(r.height, LIMITS.minCss, LIMITS.maxCssHeight);
   const quality = parseIntStrict(r.quality, LIMITS.minQuality, LIMITS.maxQuality);
+  // Older storage has no padding field, so a missing value means 0 rather than invalid.
+  const padding = parseIntStrict(r.padding ?? 0, 0, MAX_PADDING);
   const dprValue = typeof r.dpr === "string" ? Number(r.dpr) : r.dpr;
   // Cap before mapping so a corrupted/oversized stored list cannot cause unbounded work.
   const savedSizes = Array.isArray(r.savedSizes)
@@ -67,6 +88,51 @@ export function sanitizePrefs(raw: unknown): Prefs {
     annotate: r.annotate === true,
     notifications: r.notifications !== false,
     pickTimeout: r.pickTimeout === true,
+    copyOnly: r.copyOnly === true,
+    editorFormatChoice: r.editorFormatChoice === true,
+    hideFixedAfterFirstScreen: r.hideFixedAfterFirstScreen === true,
+    padding: padding.ok ? padding.value : DEFAULT_PREFS.padding,
+    filenameStyle: isFilenameStyle(r.filenameStyle) ? r.filenameStyle : DEFAULT_PREFS.filenameStyle,
+    filePrefix: typeof r.filePrefix === "string" ? r.filePrefix.slice(0, FILENAME_PREFIX_LIMIT) : "",
+    folder: typeof r.folder === "string" ? r.folder.slice(0, FOLDER_LIMIT) : DEFAULT_PREFS.folder,
+    folderOn: r.folderOn === true,
+  };
+}
+
+/**
+ * The capture options for the saved settings, used when a keyboard shortcut starts a capture
+ * without opening the popup. Sub-options are only applied while their parent option is on, and a
+ * large-capture confirmation is never granted from storage: only the shortcut itself, which the
+ * user pressed just now, counts as the confirmation (pass `confirmedLarge` for it).
+ */
+export function captureOptionsFromPrefs(
+  prefs: Prefs,
+  mode: CaptureMode = prefs.mode,
+  confirmedLarge = false,
+): CaptureOptions {
+  return {
+    overlayMotion: prefs.motion,
+    pickTimeout: prefs.pickTimeout,
+    width: prefs.width,
+    height: prefs.height,
+    dpr: prefs.dpr,
+    mode,
+    format: prefs.format,
+    quality: prefs.quality,
+    warmUp: prefs.warmUp,
+    confirmLarge: confirmedLarge,
+    delay: prefs.delay,
+    hideFixed: prefs.hideFixed,
+    hideFixedAfterFirstScreen: prefs.hideFixed && prefs.hideFixedAfterFirstScreen,
+    saveAs: prefs.saveAs,
+    copyToClipboard: prefs.copyToClipboard,
+    copyOnly: prefs.copyToClipboard && prefs.copyOnly,
+    annotate: prefs.annotate,
+    editorFormatChoice: prefs.copyToClipboard && prefs.editorFormatChoice,
+    padding: prefs.padding,
+    filenameStyle: prefs.filenameStyle,
+    filePrefix: prefs.filePrefix,
+    folder: prefs.folderOn ? prefs.folder : "",
   };
 }
 

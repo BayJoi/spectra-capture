@@ -91,19 +91,21 @@ h1 { flex: none; width: 104px; margin: 0; font-size: 13px; font-weight: 700; lin
 .page.enter-next { transform: translateX(26px); }
 .page.enter-prev { transform: translateX(-26px); }
 
-/* Groups and labels. A label carries a hairline that runs to the edge, like a card heading. */
-.group { margin-bottom: 16px; }
+/* Groups and labels. Each group is a small stack with real breathing room, so no label ever
+   crowds the control under it. A label carries a hairline that runs to the edge, like a card heading. */
+.group { display: grid; gap: 14px; margin-bottom: 22px; }
 .group:last-child { margin-bottom: 0; }
+.group > .hint { margin: 0; }
 /* Breathing room after the OUTPUT receipt before the OPTIONS group. */
-.receipt + .group { margin-top: 12px; }
+.receipt + .group { margin-top: 16px; }
 .label {
-  display: flex; align-items: center; gap: var(--s2); height: 18px; margin-bottom: 10px;
+  display: flex; align-items: center; gap: var(--s2); min-height: 18px;
   font-size: 10px; font-weight: 500; letter-spacing: .14em; text-transform: uppercase; color: var(--muted);
 }
 .label::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
 .field { display: block; min-width: 0; }
-.flabel { display: block; height: 18px; margin-bottom: 6px; font-size: 10px; font-weight: 500; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
-.hint { margin: var(--s1) 0 0; font-size: 10.5px; font-weight: 300; color: var(--muted); }
+.flabel { display: block; min-height: 16px; margin-bottom: 8px; font-size: 10px; font-weight: 500; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+.hint { margin: var(--s1) 0 0; font-size: 10.5px; font-weight: 300; line-height: 1.5; color: var(--muted); }
 .hint:empty { display: none; }
 input[type="text"] {
   display: block; width: 100%; height: 36px; padding: 0 10px;
@@ -168,12 +170,12 @@ input[type="text"]:focus-visible { outline: none; border-color: var(--indigo); b
 .check-row { display: flex; align-items: center; gap: var(--s4); }
 
 /* Settings page: a calm list of switches with room to breathe. */
-.tools-intro { margin: 0 0 var(--s3); color: var(--muted); font-size: 10.5px; line-height: 1.4; }
-#page-3 .hint { margin-top: 2px; }
-.tool-list { display: grid; gap: 10px; }
+.tools-intro { margin: 0; color: var(--muted); font-size: 10.5px; line-height: 1.5; }
+#page-3 .group { margin-bottom: 0; }
+.tool-list { display: grid; gap: 12px; }
 .tool-row {
-  display: flex; align-items: center; gap: var(--s3);
-  min-height: 40px; padding: 9px var(--s3) 9px 12px; background: var(--field);
+  position: relative; display: flex; align-items: center; gap: var(--s3);
+  min-height: 44px; padding: 10px 12px; background: var(--field);
   border: 2px solid var(--line); box-shadow: 3px 3px 0 var(--line);
   cursor: pointer;
   transition: background .38s var(--ease), border-color .38s var(--ease),
@@ -183,10 +185,39 @@ input[type="text"]:focus-visible { outline: none; border-color: var(--indigo); b
 .tool-row:active { transform: translate(2px, 2px); box-shadow: 0 0 0 var(--line); }
 .tool-row:has(input:checked) { background: var(--select); border-color: var(--accent); box-shadow: 3px 3px 0 var(--accent); }
 .tool-row:has(input:focus-visible) { outline: 2px solid var(--indigo); outline-offset: 3px; }
-.tool-copy { display: grid; gap: 3px; min-width: 0; }
+.tool-copy { display: grid; gap: 4px; min-width: 0; }
 .tool-copy b { font-size: 11.5px; font-weight: 700; letter-spacing: .01em; }
-.tool-copy small { color: var(--muted); font-size: 9px; line-height: 1.35; }
-#page-3 .group { margin-bottom: var(--s4); }
+.tool-copy small { color: var(--muted); font-size: 9.5px; line-height: 1.45; }
+
+/* A sub-option unfolds under its parent, on a quiet ink rail, and folds away again when the
+   parent switch is off. A long list of options therefore stays short and calm. */
+.tool-group { display: grid; gap: 10px; }
+.tool-sub { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .42s var(--ease); }
+/* A folded group leaves no gap behind, so a switched-off parent does not float away from
+   the row under it. */
+.tool-group:has(> .tool-row input:not(:checked)) { gap: 0; }
+.tool-group:has(> .tool-row input:not(:checked)) > .tool-sub { grid-template-rows: 0fr; }
+.tool-sub-inner {
+  position: relative; display: grid; gap: 10px; min-height: 0; overflow: hidden;
+  padding-left: 16px; transition: opacity .28s ease;
+}
+.tool-group:has(> .tool-row input:not(:checked)) > .tool-sub > .tool-sub-inner { opacity: 0; }
+.tool-sub-inner::before { content: ""; position: absolute; left: 5px; top: 6px; bottom: 6px; width: 2px; background: var(--rule); }
+.tool-row.sub { min-height: 38px; padding-top: 8px; padding-bottom: 8px; }
+.tool-row.sub::before { content: ""; position: absolute; left: -11px; top: 50%; width: 7px; height: 2px; margin-top: -1px; background: var(--accent); }
+html[data-motion="off"] .tool-sub, html[data-motion="off"] .tool-sub-inner { transition: none; }
+@media (prefers-reduced-motion: reduce) { .tool-sub, .tool-sub-inner { transition: none; } }
+.padding-row { display: grid; gap: 8px; margin-top: var(--s3); }
+.padding-row .flabel { margin-bottom: 0; }
+.folder-check { margin: 4px 0 0; }
+#name-preview { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.shortcut-list { display: grid; gap: var(--s1); margin: var(--s2) 0; padding: 0; list-style: none; }
+.shortcut-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding: 7px var(--s2); border: 2px solid var(--line); background: var(--field); font-size: 10.5px; }
+.shortcut-row kbd { flex: none; padding: 2px 5px; border: 1.5px solid var(--line); background: var(--sand); font-family: var(--font); font-size: 10px; font-weight: 700; letter-spacing: .04em; }
+.shortcut-row kbd.unset { border-style: dashed; color: var(--muted); font-weight: 500; letter-spacing: 0; }
+
+/* The element padding field reuses the dropdown's hidden native select pattern. */
+#page-2 .padding-row { position: relative; }
 html[data-motion="off"] .tool-row { transition: none; }
 @media (prefers-reduced-motion: reduce) { .tool-row { transition: none; } }
 
@@ -294,10 +325,13 @@ html[data-motion="off"] .dd-button::after { transition: none; }
   border: 2px solid var(--line); background: var(--sand);
   font-size: 10.5px;
 }
-.log-row { display: grid; grid-template-columns: 56px 44px 1fr; gap: 6px; padding: 3px 0; border-bottom: 1px dashed var(--rule); animation: row-in .45s var(--ease) both; }
+.log-row { display: grid; grid-template-columns: 56px 44px minmax(0, 1fr) auto; gap: 6px; padding: 3px 0; border-bottom: 1px dashed var(--rule); animation: row-in .45s var(--ease) both; }
 .log-row time { color: var(--muted); }
 .log-tag { font-weight: 700; }
 .log-text { overflow-wrap: anywhere; }
+/* A line repeated within a few seconds is counted instead of repeated, so a stuck step
+   cannot bury the one line that explains the problem. */
+.log-count { align-self: start; padding: 0 4px; border: 1px solid var(--rule); background: var(--sand); color: var(--accent-ink); font-size: 9px; font-weight: 700; white-space: nowrap; }
 .level-progress .log-tag { color: var(--muted); }
 .level-success .log-tag { color: var(--ok); }
 .level-warn .log-tag { color: var(--warn); }
@@ -342,7 +376,46 @@ html[data-motion="off"] .dd-button::after { transition: none; }
 @keyframes ripple { to { transform: scale(1); opacity: 0; } }
 
 /* The console page is a column, so the log takes the space the toolbar leaves. */
-#page-3 { display: flex; flex-direction: column; }
-#page-3 .log { flex: 1; min-height: 0; height: auto; margin: var(--s2) 0 0; }
+#page-4 { display: flex; flex-direction: column; }
+#page-4 .log { flex: 1; min-height: 0; height: auto; margin: var(--s2) 0 0; }
+
+/* The Settings page is split into three short groups behind a sub-tab strip, so the options
+   never have to be found by scrolling a single long page. */
+#page-3 { display: flex; flex-direction: column; overflow: hidden; padding-bottom: var(--s3); }
+.sub-tabs {
+  position: relative; flex: none; display: grid; grid-template-columns: repeat(3, 1fr);
+  height: 32px; margin-bottom: var(--s3); overflow: hidden;
+  border: 2px solid var(--line); background: var(--field); box-shadow: 2px 2px 0 var(--line);
+}
+.sub-tab {
+  position: relative; z-index: 1; height: 100%; padding: 0; overflow: hidden;
+  border: 0; background: none; cursor: pointer; font-size: 9px; font-weight: 700;
+  letter-spacing: .1em; text-transform: uppercase; color: var(--muted);
+  transition: color .3s ease;
+}
+.sub-tab:hover { color: var(--ink); }
+.sub-tab:active { color: var(--accent-ink); }
+.sub-tab[aria-selected="true"] { color: var(--on-btn); }
+.sub-tab:focus-visible { outline: 2px solid var(--indigo); outline-offset: -3px; }
+.sub-bar {
+  position: absolute; top: 0; bottom: 0; left: 0; width: 33.3333%; background: var(--btn);
+  transform: translateX(calc(var(--set-i, 0) * 100%)); transition: transform .5s var(--ease);
+}
+html[data-motion="off"] .sub-bar { transition: none; }
+@media (prefers-reduced-motion: reduce) { .sub-bar { transition: none; } }
+.sub-pages { position: relative; flex: 1; min-height: 0; }
+.sub-page {
+  position: absolute; inset: 0; display: flex; flex-direction: column; gap: var(--s5);
+  padding: 1px 2px var(--s3); overflow-x: hidden; overflow-y: auto;
+  overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--rule) transparent;
+  opacity: 0; visibility: hidden; transform: translateX(-8px);
+  transition: opacity .32s ease, transform .5s var(--ease), visibility 0s linear .5s;
+}
+.sub-page::-webkit-scrollbar { width: 6px; }
+.sub-page::-webkit-scrollbar-thumb { background: var(--rule); }
+/* The open group inherits its page's visibility instead of forcing `visible`: a forced value
+   would let the Settings panel paint and catch clicks above the other pages. */
+.sub-page.is-active { opacity: 1; visibility: inherit; transform: none; transition: opacity .32s ease, transform .5s var(--ease); }
+.sub-page .group { margin-bottom: 0; }
 .primary, .ghost { overflow: hidden; }
 .ghost.bump { animation: bump .6s var(--ease); }

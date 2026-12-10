@@ -30,12 +30,26 @@ Some sites load below-the-fold images and reveal sections only when they enter t
 | Mode | How it works | Notes |
 | --- | --- | --- |
 | Visible | `Page.captureScreenshot` of the emulated viewport | Fastest; exact size. |
-| Full page | Explicit document-relative clip; tiled and stitched for very tall pages | Sticky elements can be hidden from Settings. |
-| Area | An injected drag overlay, then a fresh capture session | Press Escape to cancel. No extra permission. Styled highlight with optional motion. |
-| Element | A fixed-expression `elementFromPoint` overlay, then a fresh capture session | Semantic tags (links, buttons, images, media, tables, articles, sections, figures, list items, forms) win; "cards" are a size/style heuristic. The highlight morphs smoothly between targets. |
+| Full page | Explicit document-relative clip; tiled and stitched for very tall pages | Sticky elements can be hidden from Settings, or only after the first screen. |
+| Area | An injected drag overlay, then a fresh capture session | Press Escape to cancel. No extra permission. Live W × H tag, arrow-key nudges (1 px, Shift 10), Enter to capture. Styled highlight with optional motion. |
+| Element | A fixed-expression `elementFromPoint` overlay, then a fresh capture session | Semantic tags (links, buttons, images, media, tables, articles, sections, figures, list items, forms) win; "cards" are a size/style heuristic. The highlight morphs smoothly between targets. Optional 0–32 px padding and a live W × H tag. |
 | Both | The popup closes while picking; the debugger re-attaches before the final capture | Keeps the popup out of the way and guarantees no highlight overlay is baked into the image. |
 
 Selection temporarily extends the debugger session, so the debugging banner stays visible a little longer.
+
+The visible and full page sizes are measured end to end, not only in the controller: the real built
+extension in a real Chromium saved 800 × 600 at 2× as **1600 × 1200**, 400 × 300 at 1× as
+**400 × 300**, Full page at 800 wide on the 12000 px fixture as **800 × 12000**, a dragged area of
+300 × 200 at 2× as **600 × 400**, and a clicked element of 720 × 51 at 2× as **1440 × 102**. See
+`development/tests/e2e/full-capture.e2e.ts` and `TESTING.md`.
+
+## Keyboard shortcuts
+
+Five commands are declared in the manifest: `capture-visible` (Alt+Shift+V, the visible area at the saved size), `capture-fullpage` (Alt+Shift+F), `capture-region` (Alt+Shift+A, or Alt+Shift+D on Windows) and `capture-element` (Alt+Shift+E) carry suggested keys, and `capture-last` (the saved mode and options) ships without one. `capture-region` suggests Alt+Shift+A everywhere except Windows, where it suggests Alt+Shift+D: Windows itself claims Alt+Shift+A and Chrome then drops the suggestion silently, so on Windows the area pick had no key at all until 0.8.2 (measured with `chrome.commands.getAll()`). Chrome allows a suggested key for **at most four commands** and refuses to load an extension that suggests more, so the fifth is bound on the browser's own page; it needs a description for each and **cannot rebind a key from code**; the Settings tab lists every command with its current key (unbound ones show Not set) and opens `chrome://extensions/shortcuts` for a change. A shortcut starts the same worker job as the popup — same validation, same failures, same cleanup — and shows a notification when it fails, since no Console is open. It never opens the modal Save As dialog (with no popup there is nothing to answer it, so the job would wait for good) and saves straight to Downloads, confirming with the same notification the Save notifications switch controls. The copy and annotate helper tabs close only after a visible 8 s countdown that any click or key cancels. The countdown is wall-clock time, not a count of timer ticks: a hidden tab's timers are throttled (about once a second, then once a minute) and a frozen tab's fire not at all, so a helper tab left in the background still closes at its deadline and a frozen one closes the moment it is looked at again. The `commands` API needs no permission, and no `contextMenus` permission is requested or needed. The manifest targets Chromium 116, but Chrome 116 cannot rebind keys in code at all, so the browser's page is the only place to change one.
+
+## File names and folders
+
+The file name is built from a naming style (Size and time, Site and page title, Time first, or a custom start), an optional folder and a `.png`/`.jpg` extension. The site style is the only one that includes the page, and it adds only the host and the title, both sanitised. The folder lives under Downloads and is rebuilt from `[A-Za-z0-9_-]` segments before `chrome.downloads.download()` sees it, so a `../` in a stored folder or custom prefix can never escape Downloads.
 
 ## Font
 

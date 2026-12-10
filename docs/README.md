@@ -5,6 +5,7 @@ Start at the [project README](../README.md). These documents go deeper.
 | Document | Purpose |
 | --- | --- |
 | [COMPATIBILITY.md](COMPATIBILITY.md) | Supported Chromium browsers, supported pages, capture modes and limits. |
+| [BUILDS.md](BUILDS.md) | Build commands, the `dist/` output, target details and validation rules. |
 | [SECURITY.md](SECURITY.md) | Permissions, trust boundaries, mitigations and residual risks. |
 | [TESTING.md](TESTING.md) | Commands, what actually ran, tooling constraints and untested areas. |
 | [DESIGN.md](DESIGN.md) | Palette, typography, custom controls, pages, motion and accessibility. |
@@ -37,8 +38,10 @@ Start at the [project README](../README.md). These documents go deeper.
 | Capture button | [capture-button.png](screenshots/capture-button.png) |
 | Annotate toggle | [annotate-toggle.png](screenshots/annotate-toggle.png) |
 | Settings page | [popup-settings.png](screenshots/popup-settings.png) |
-| Settings · bottom | [popup-settings-bottom.png](screenshots/popup-settings-bottom.png) |
-| Settings switches | [settings-list.png](screenshots/settings-list.png) |
+| Settings groups | [settings-groups.png](screenshots/settings-groups.png) |
+| Settings · options | [settings-list.png](screenshots/settings-list.png) |
+| Settings · files | [settings-files.png](screenshots/settings-files.png) |
+| Settings · keys | [settings-keys.png](screenshots/settings-keys.png) |
 
 Screenshots are generated from the real built extension with `bun run screenshots:pw`. Control
 crops are captured at 3× device resolution with padding so they stay sharp and uncropped when the

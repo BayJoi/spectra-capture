@@ -8,6 +8,8 @@ export type PickKind = "region" | "element";
 /** Style for the injected overlay. Both fields come from validated prefs, never from the page. */
 export interface PickStyle {
   motion: boolean;
+  /** Extra margin around a picked element in CSS pixels, validated 0–64. Defaults to 0. */
+  padding?: number;
 }
 
 interface ViewportRect {
@@ -45,9 +47,13 @@ function overlayConstants(style: PickStyle): string {
   const palette = {
     veil: "rgba(20,16,12,0.34)", accent: "#c2402b", fill: "rgba(194,64,43,0.04)",
     tick: "#f7f2e6", shadow: "4px 4px 0 #2e2118", flash: "rgba(194,64,43,0.12)",
+    ink: "#2e2118", paper: "#f7f2e6",
   };
+  // The Element padding is a validated whole number from a fixed 0–64 range, never page data.
+  const requested = typeof style.padding === "number" ? style.padding : 0;
+  const pad = Number.isFinite(requested) ? Math.min(64, Math.max(0, Math.trunc(requested))) : 0;
   // Soft, no overshoot: a selection frame should land, not bounce or stretch.
-  return `const C = ${JSON.stringify(palette)}; const MOTION = ${style.motion ? "true" : "false"}; const EASE = 'cubic-bezier(.2,.8,.2,1)';`;
+  return `const C = ${JSON.stringify(palette)}; const MOTION = ${style.motion ? "true" : "false"}; const PAD = ${pad}; const EASE = 'cubic-bezier(.2,.8,.2,1)';`;
 }
 
 /**
@@ -57,6 +63,25 @@ function overlayConstants(style: PickStyle): string {
  * The bracket pulse is opacity-only (composited); the small runner uses left/top so its path can
  * follow the box size — one cheap 12px element, not a full-width repaint.
  */
+/** A live W × H tag under the selection, so the picked size is visible before it is captured. */
+const SIZE_BADGE = `
+  const badge = document.createElement("div");
+  badge.setAttribute("data-spectra-badge", "1");
+  const bd = badge.style;
+  bd.position = "absolute"; bd.display = "none"; bd.pointerEvents = "none";
+  bd.padding = "3px 6px"; bd.background = C.ink; bd.color = C.paper;
+  bd.font = "600 11px Inter, system-ui, sans-serif"; bd.whiteSpace = "nowrap";
+  root.appendChild(badge);
+  const placeBadge = (r) => {
+    bd.display = "block";
+    bd.textContent = Math.round(r.width) + " × " + Math.round(r.height);
+    const below = r.y + r.height + 26;
+    bd.left = Math.round(r.x) + "px";
+    bd.top = (below < window.innerHeight ? Math.round(r.y + r.height) + 4
+      : Math.max(0, Math.round(r.y + r.height) - 24)) + "px";
+  };
+`;
+
 const CORNER_TICKS = `
   // All four brackets share one layer so a single smooth opacity animation pulses them together.
   const ticksLayer = document.createElement("div");
@@ -199,39 +224,70 @@ export function regionOverlayExpression(style: PickStyle): string {
   document.documentElement.appendChild(root);
   if (MOTION) root.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: EASE });
   let sx = 0, sy = 0, lastX = 0, lastY = 0, active = false, raf = 0;
+  ${SIZE_BADGE}
+  const tip = document.createElement("div");
+  tip.setAttribute("data-spectra-tip", "1");
+  const tp = tip.style;
+  tp.position = "absolute"; tp.left = "50%"; tp.top = "18px"; tp.transform = "translateX(-50%)";
+  tp.padding = "6px 10px"; tp.background = C.ink; tp.color = C.paper;
+  tp.font = "600 11px Inter, system-ui, sans-serif"; tp.whiteSpace = "nowrap"; tp.pointerEvents = "none";
+  tip.textContent = "Drag an area · arrows fine-tune · Enter captures · Esc cancels";
+  root.appendChild(tip);
   ${pickerLifecycle()}
+  // Whole pixels: the frame the user sees is exactly the area that is captured.
+  const bounds = () => ({
+    x: Math.round(Math.min(sx, lastX)), y: Math.round(Math.min(sy, lastY)),
+    width: Math.max(0, Math.round(Math.abs(lastX - sx))),
+    height: Math.max(0, Math.round(Math.abs(lastY - sy))),
+  });
   const paint = () => {
     raf = 0;
     if (!active) return;
-    const x = Math.min(sx, lastX), y = Math.min(sy, lastY);
-    bs.left = x + "px"; bs.top = y + "px";
-    bs.width = Math.abs(lastX - sx) + "px";
-    bs.height = Math.abs(lastY - sy) + "px";
+    const r = bounds();
+    bs.left = r.x + "px"; bs.top = r.y + "px";
+    bs.width = r.width + "px"; bs.height = r.height + "px";
+    placeBadge(r);
   };
   const move = (e) => {
     if (!active) return;
     lastX = e.clientX; lastY = e.clientY;
     if (!raf) raf = requestAnimationFrame(paint);
   };
-  const up = (e) => {
+  const finish = () => {
     if (!active) return;
     active = false;
-    const r = { x: Math.min(sx, e.clientX), y: Math.min(sy, e.clientY),
-                width: Math.abs(e.clientX - sx), height: Math.abs(e.clientY - sy) };
+    const r = bounds();
     done(r.width >= 2 && r.height >= 2 ? r : null);
+  };
+  const up = (e) => {
+    if (!active) return;
+    lastX = e.clientX; lastY = e.clientY;
+    finish();
   };
   const down = (e) => {
     if (e.button !== 0) return;
     e.preventDefault(); e.stopPropagation();
     spectraMarkHover();
-    sx = e.clientX; sy = e.clientY; active = true;
+    sx = e.clientX; sy = e.clientY; lastX = e.clientX; lastY = e.clientY; active = true;
     bs.display = "block";
     bs.left = sx + "px"; bs.top = sy + "px"; bs.width = "0px"; bs.height = "0px";
+    placeBadge(bounds());
     window.addEventListener("pointermove", move, true);
     window.addEventListener("pointerup", up, true);
   };
   const key = (e) => {
-    if (e.key === "Escape") { e.preventDefault(); done(null); }
+    if (e.key === "Escape") { e.preventDefault(); done(null); return; }
+    if (!active) return;
+    // Arrows nudge the corner being dragged one pixel (Shift ten), so an edge can be exact.
+    const step = e.shiftKey ? 10 : 1;
+    if (e.key === "ArrowLeft") lastX -= step;
+    else if (e.key === "ArrowRight") lastX += step;
+    else if (e.key === "ArrowUp") lastY -= step;
+    else if (e.key === "ArrowDown") lastY += step;
+    else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); finish(); return; }
+    else return;
+    e.preventDefault();
+    if (!raf) raf = requestAnimationFrame(paint);
   };
   window.__spectraPickerRelease = clear;
   window.addEventListener("pointerdown", down, true);
@@ -270,14 +326,33 @@ export function elementOverlayExpression(style: PickStyle): string {
   if (MOTION) ms.transition = "left .28s " + EASE + ",top .28s " + EASE + ",width .28s " + EASE + ",height .28s " + EASE + ",opacity .18s " + EASE;
   ${CORNER_TICKS}
   root.appendChild(mark);
+  ${SIZE_BADGE}
+  const tip = document.createElement("div");
+  tip.setAttribute("data-spectra-tip", "1");
+  const tp = tip.style;
+  tp.position = "absolute"; tp.left = "50%"; tp.top = "18px"; tp.transform = "translateX(-50%)";
+  tp.padding = "6px 10px"; tp.background = C.ink; tp.color = C.paper;
+  tp.font = "600 11px Inter, system-ui, sans-serif"; tp.whiteSpace = "nowrap"; tp.pointerEvents = "none";
+  tip.textContent = "Click an element · Esc cancels" + (PAD > 0 ? " · " + PAD + " px padding" : "");
+  root.appendChild(tip);
 
   const SEMANTIC = /^(A|BUTTON|IMG|SVG|CANVAS|VIDEO|IFRAME|TABLE|ARTICLE|SECTION|FIGURE|LI|FORM)$/;
   let current = null, lastEl = null, lastX = 0, lastY = 0, raf = 0;
-  const rectOut = (r) => ({ x: r.left, y: r.top, width: r.width, height: r.height });
+  // PAD is the validated Element padding, and is clipped at the page edge so it never goes out.
+  const rectOut = (r) => {
+    const dx = Math.max(0, PAD - r.left);
+    const dy = Math.max(0, PAD - r.top);
+    return {
+      x: Math.max(0, r.left - PAD), y: Math.max(0, r.top - PAD),
+      width: r.width + PAD * 2 - dx, height: r.height + PAD * 2 - dy,
+    };
+  };
   const applyMark = (r) => {
+    const out = rectOut(r);
     ms.display = "block";
-    ms.left = r.left + "px"; ms.top = r.top + "px";
-    ms.width = r.width + "px"; ms.height = r.height + "px";
+    ms.left = out.x + "px"; ms.top = out.y + "px";
+    ms.width = out.width + "px"; ms.height = out.height + "px";
+    placeBadge(out);
   };
   const meaningful = (el) => {
     if (!el || el === document.documentElement || el === document.body) return null;
@@ -333,8 +408,8 @@ export function elementOverlayExpression(style: PickStyle): string {
 }
 
 /** Default expressions for docs/screenshots: animations on. */
-export const REGION_OVERLAY_EXPRESSION = regionOverlayExpression({ motion: true });
-export const ELEMENT_OVERLAY_EXPRESSION = elementOverlayExpression({ motion: true });
+export const REGION_OVERLAY_EXPRESSION = regionOverlayExpression({ motion: true, padding: 0 });
+export const ELEMENT_OVERLAY_EXPRESSION = elementOverlayExpression({ motion: true, padding: 0 });
 
 async function injected(
   send: CommandSender,

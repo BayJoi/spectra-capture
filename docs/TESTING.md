@@ -1,6 +1,250 @@
-# Testing (version 0.8.0)
+# Testing (version 0.8.2)
 
 This file records what was run, what passed, and what was **not** run. A test is only called passing when it actually ran.
+
+## 0.8.2 — keys for every list, preview sizes, two pick modes end to end
+
+- **Unit suite: 232 tests, 1279 expectations, 17 files, all passing.**
+- **A full end-to-end capture writes a real file.** `development/tests/e2e/full-capture.e2e.ts`
+  (also `bun run e2e:capture`, and the last step of `bun run e2e`) loads the real `dist/` into a real
+  Chromium with `--load-extension`, finds the extension id in its own service worker, opens the
+  actual popup page, sets the size and density there, presses CAPTURE and reads the PNG that lands
+  on disk from its IHDR header. Measured in one run: 800 × 600 at 2× saved **1600 × 1200**, 400 × 300
+  at 1× saved **400 × 300**, and Full page at 800 wide on the 12000 px fixture saved **800 × 12000**,
+  so tiling and stitching ran for real. The two pick modes are driven too. Area drags 300 × 200 CSS
+  pixels on the fixture page at 2× and the saved file is **600 × 400**. Element hovers and clicks the
+  first paragraph, records that element's box, and the saved file is **1440 × 102** from a 720 × 51
+  CSS box at 2×. The test cannot send the drag or the click itself, because its own CDP session on
+  the tab makes `chrome.debugger.attach` fail with `DEBUGGER_BUSY` (seen in a first attempt). So it
+  installs a `MutationObserver` in the page before the worker attaches; the observer waits for the
+  picker overlay, then sends the pointer events a mouse would send — for Element it hovers, waits one
+  frame for the picker to read the element under the pointer, then clicks. A pick closes the popup
+  tab that starts it, so each pick opens its own popup tab, and the job, the download list and the
+  logs are read from a separate reader tab. The same run checks that every capture started, that
+  `chrome.downloads` reports five complete downloads, and that the worker wrote console entries and
+  none is an error (59 to 62 entries across runs). The checks are 13 of 13. One limit remains: Chromium
+  names the file from the blob when a test forces a download folder, so the on-disk name is a UUID
+  and the sanitised name is only covered by the naming unit tests.
+- **A compatibility test ties the files together.** `development/tests/unit/compatibility.test.ts`
+  reads the markup and the source and fails when they drift: all 167 element lookups in the seven page
+  scripts (typed and bare `el()` calls, and direct `getElementById()` calls, on the popup, annotate,
+  copy, guide and offscreen pages) exist in their own page, no page repeats an id, every local `src`/`href` a page
+  loads is in the source tree (a page script must instead be a bundle entry point), every guide link
+  lands on a section, every source page and page script is copied or bundled by `scripts/build.ts`,
+  the manifest's popup and worker are the ones the build makes, and `package.json`, the manifest,
+  `README.md`, `INSTALL.txt`, the guide, this file, `SECURITY.md`, `docs/assets/banner.svg` and
+  `development/tests/integration/README.md` all name the same version. A version bump that misses one
+  of them now fails the unit suite.
+- **The script graph was checked too.** Every test entry file is run by a script, every fixture page
+  is loaded by a test, and no script now repeats a step. One duplicate was real: `build:dev` listed
+  the same eight Playwright suites that `verify` already runs, and it built twice (once through
+  `check`, once at the end). It is now `bun run verify && bun run screenshots:pw`, and that shorter
+  chain passed. `check` and `verify` still share the typecheck and unit steps on purpose: one is the
+  quick gate, the other is the full one. One command used to sit outside every gate: `bun run
+  snapshots` rendered three popup states into the temp folder. No gate ran it and no document used
+  its images, so the script and the file are removed. The guide's images come from
+  `bun run screenshots:pw`.
+- **Dead code and duplicate audit.** A throwaway scanner (kept out of the repo, in the temp folder)
+  listed every `export`, every top-level function and const with a single occurrence, every CSS class
+  and id that no markup or script names, and every function body and five-line block that appears in
+  two files. Nothing is unused: every export is used, either by another file or inside its own, and
+  every local function and const is used. The three `level-*` classes are built by
+  `level-${level}` at runtime, so the CSS scan counted them as used by code. Six real duplicates were folded: the editor's undo/redo pair
+  (`stepHistory`), the resize batching in `popup.ts` and `annotate.ts` (`onResize` in
+  `src/shared/dom.ts`), the folder server, the pass/fail list, the browser-and-page start and the
+  IndexedDB seed (`serveFolder`, `createChecks`, `openBrowserPage` in `e2e/devtools.ts`, and
+  `seedPendingImage` in `playwright/helpers.ts`). After the change the scanners report no dead name
+  and no repeated function body. All suites that touch this code ran again: annotate, copy, popup,
+  guide, popup behaviour, dropdowns and the full capture. `screenshots.ts` was not re-run, because it
+  rewrites the documentation images; it now calls the same `seedPendingImage` the annotate suite ran.
+  The remaining identical lines are import headers and the per-file `main()` boilerplate, which
+  separate test entry points need.
+- **Temporary browser profiles stay in the temp folder.** The raw-CDP dropdown and popup suites wrote
+  their Chromium profile into the project root (`.e2e-dropdown-profile`, `.e2e-popup-profile`, about
+  5.5 MB of cache) and never removed it, even though `.gitignore` hid it. Both now use
+  `tempProfile()`/`clearProfile()` in `development/tests/e2e/devtools.ts`, and the two stale folders
+  are deleted. The protocol suite also used one fixed temp folder and never removed it, so old
+  captures and a whole profile stayed there across runs; it now uses its own folder per run and
+  removes it. Windows keeps a handle on a few files for a moment after the browser exits, so
+  `clearProfile()` retries the delete for 3 s; after that a run leaves the temp folder empty.
+- **`e2e:pw:copy` (new, in `verify`).** A real tab, the real built page: the countdown is shown and
+  runs down (`8→7→6 s`), a click in the page keeps the tab open for 10 s past the deadline, and an
+  untouched tab closes at `8.0 s`. The clipboard write is stubbed, because a headless tab has no
+  focus and the real write correctly leaves the page open with no countdown.
+- **The annotate suite gained a stroke check.** Two pen strokes merge into one layer (unchanged),
+  and the white band between them must contain zero ink: before the fix, a line joined the end of
+  the first stroke to the start of the second.
+- **Preview resolution is covered twice.** `development/tests/unit/preview-scale.test.ts` pins the
+  divisors (Full 1, 1/2 → 2, 1/3 → 3, 1/4 → 4, custom 75% → 1.33, 20% → 5), the clamping of a
+  custom percentage and the fallback to Full for anything unrecognised in storage. The annotate
+  Playwright suite then does it in the real editor: 1/4 gives a 100 px canvas for a 400 px capture
+  and the footer reads "Preview 25%", a pen stroke still draws, **Save writes 400 × 300** (the full
+  capture, read from the blob the page creates), a custom 50% gives a 200 px canvas, and Full returns
+  to 400.
+- **The colour picker works with keys alone.** In the annotate suite, Enter on the shadow colour well
+  opens the picker with focus in the colour field. That field speaks a polite live region that names
+  its saturation, brightness and hex value; the text follows Arrow Right and Up and clears when focus
+  leaves. Tab reaches the hue strip (ArrowRight changes `aria-valuenow`), the hex field, the
+  eyedropper and the swatch grid. The grid is one Tab stop and the arrows move inside it (Home 0,
+  Right 1, Down 9, End 23, then Left 22, and Enter picks the swatch). The recents row follows the
+  same rule, and Tab then leaves the grid. Enter on a swatch previews it and leaves the picker open;
+  Escape closes without keeping the preview and returns focus to the well; and Tab from Done wraps to
+  Close, so focus cannot leave the dialog. The test also checks that the dialog is named by its title.
+- **Every dropdown answers the keyboard.** In the popup suite (Playwright, no `CHROME_PATH` needed),
+  all seven lists are driven with keys only — preset, ratio, density, format, padding, delay and name
+  style. ArrowDown on a focused trigger opens the list, with the highlight on the chosen row; Home
+  and End land on the first and last row that can be chosen (density has disabled rows); Enter
+  selects exactly the highlighted option, and the hidden `<select>`, the button label and focus all
+  follow; Escape closes without changing the value. The block also checks that an open list has an
+  accessible name. The real-browser `development/tests/e2e/dropdown.e2e.ts` covers the mouse side
+  (open, wheel scroll inside the list, Escape) on all pages, and its last case does the keyboard in
+  real Chrome: ArrowDown on the focused density trigger opens the list, ArrowDown moves the
+  highlight, End lands on a row, Enter chooses that row (the select, the label and the focus follow)
+  and Escape closes without a change.
+- **The three editor menus answer the keyboard.** In the annotate suite, Blend opens on ArrowDown
+  from its button, names an active option through `aria-activedescendant`, reaches the last mode
+  with End, closes on Escape without applying, and applies exactly the highlighted row on Enter
+  (then resets to Normal). Font opens on ArrowDown, lands focus in its search field, names a row
+  after one more ArrowDown, and applies that family on Enter. Preview is checked the same way, plus
+  its own closed-trigger stepping and the caret moving into the custom percentage field. A unit rule
+  pins the one shared helper (`menu.panel.classList.add("is-open")` and the menu registry) so the
+  three reveal animations cannot drift apart.
+- **Blur, pixelate and eraser are checked at 1/4, on their own capture.** A striped 400 × 300 capture
+  with a red block inside each effect rect is drawn at a quarter preview: each mark must change only
+  its own rect (the box of changed preview pixels stays inside the mark, ± 3 px), the eraser must
+  leave the scene byte-identical (it restores what is below it), and Save must write **400 × 300**
+  with the red block carried into the file by the blur and the pixelate, blocks inside the pixelate
+  and sharp stripes just beside it. This check found a real bug: the effects sampled the canvas with
+  the *preview* divisor even while rendering the full-size export, so a saved blur or pixelate read a
+  quarter-positioned area (red warmth 11 instead of the red block). `paintRegion` now publishes the
+  scale it paints at as `paintScale`, the sampling sites use it, and a cached blur records the scale
+  it was filtered at, so a full-size export never reuses a preview's pixels.
+- **Source audit.** A throwaway script listed every export with no use outside its file and every
+  local function nobody calls: no dead local functions, no `TODO`/`FIXME` markers, and the only
+  runtime dead code was `PREVIEW_LABELS` (removed). The rest of that list is types and constants
+  used inside their own file. Three real duplicates were folded: the blob-download sequence (copy
+  page and editor → `saveBlob()`), the motion rule (→ `applyMotionPreference()`) and the copy page's
+  `Image` fallback in `toPng()` (removed). The copy Playwright suite now also clicks **Save** and
+  waits for "Saved to Downloads", so the shared download path is covered on that page. After the
+  review it also drives the three Save endings and the copy failure: complete ("Saved to
+  Downloads"), interrupted ("Could not save" + "The download was interrupted. Try again, or use Copy
+  instead."), refused to start ("Could not save" + "Check your download settings and try again."),
+  and a blocked clipboard ("Couldn't copy — use Save instead", hint "This tab stays open.", no
+  countdown, and Save still works afterwards). The "still writing at 30 s" state is not covered: it
+  needs a 30 s wait.
+- **Strings and stylesheets swept too.** A second script checked all 219 i18n leaves against every
+  use, honouring the `const r = en.reasons` alias and the `en.errors[code]` lookup: none is unused.
+  It also checked every CSS class and id against the markup and scripts: the only hits were hex
+  colours (`#f00`, `#e7dfcb`) and the three `level-*` classes that `console-panel.ts` builds as
+  `level-${entry.level}`. Five custom properties were never read and are removed, plus one unused
+  HTML id. Repeated selectors were checked one by one: each is a base rule plus a media-query
+  override, or a split rule for the same selector, so none is dead.
+- **Preview resolution was timed, not assumed.** In the real editor a full repaint (undo/redo, which
+  calls `render()` → `paintRegion(null)`) took a median of **56.0 ms at Full, 13.8 ms at 1/2 and
+  5.0 ms at 1/4** on a 3840 × 2160 capture, and **179.7 / 47.1 / 13.8 ms** on a 7680 × 4320 capture
+  (7 runs each, headless Chromium with a software canvas, so the numbers are pessimistic). Each
+  repaint was followed by a `getImageData` read to force the queued canvas work to finish; a bare
+  read measured 0.0 ms, so the figures are the paint, not the read-back. Edit speed was timed the
+  same way on the 4K capture, dragging a mark that covers about a third of the frame: one drag frame
+  took a median of **55 ms at Full, 15 ms at 1/2 and 5 ms at 1/4** (8 frames each, three runs that
+  agreed within 1 ms), against **64 ms / 15 ms / 5.5 ms** for a full repaint in the same runs. A drag
+  repaints the old and new box of the mark, so a big mark costs about as much as a full repaint.
+- **A Visible capture at 8K is still one screen.** The real-browser suite (`bun run e2e`, needs
+  `CHROME_PATH`) now runs the production controller on the 12000 px `long-page.html`: Visible at
+  7680 × 4320 returns exactly 7680 × 4320, and at 1920 × 1080 exactly 1920 × 1080 — never the page
+  height that Full page returns. Measured on this machine with Chromium 1255: 19 cases, 0 failures,
+  the 8K case in 811 ms. An 8K viewport is taller than most pages, so a Visible capture of a short
+  page shows the whole page and looks like Full page; it is not one.
+- **Capture density was measured, not assumed.** A 300×200 CSS clip captured at density 1, 2 and 3
+  returns 300×200, 600×400 and 900×600, and the mean edge gradient falls by exactly the density
+  factor — that is, each output pixel carries the same detail, so the 3× path is a true 3× raster
+  rather than an upscale. A fractional clip (x 100.37, width 300.44) at density 3 returns 901×601
+  with the same gradient as an aligned clip, so sub-pixel edges do not blur the image.
+
+## 0.8.2 — settings groups, an editable start, shortcut confirmation and a folded console (earlier record)
+
+- **Unit suite: 218 tests, 981 expectations, 15 files, all passing when the settings work landed.** The
+  suite is now 232 tests, 1279 expectations and 17 files, as the 0.8.2 record above states. New cases
+  cover the folded console line (a repeat within 3 s becomes `count: 2`, a later or different line is
+  its own row), `captureOptionsFromPrefs` never pre-confirming from storage and only applying a
+  sub-option while its parent is on, the auto-close countdown (it closes the tab only after showing
+  the seconds left, a click or a key cancels it for good and a restart cannot revive it, the
+  keep-open box is read again at zero, and — because the countdown is wall-clock time — a tab left in
+  the background still closes at its deadline while a frozen tab catches up when it is looked at),
+  and source rules that keep the Settings groups, the folding CSS, the editable start field, the
+  Console layout on the Console page (`#page-4 .log`, it was wrongly `#page-3`) and the shortcut
+  confirmation in place, plus
+  the five manifest commands with exactly four suggested keys and the area pick's Windows key.
+- **The Keys group was measured, not assumed.** `chrome.commands.getAll()` in the loaded build now
+  reports `capture-visible = Alt+Shift+V`, `capture-fullpage = Alt+Shift+F`,
+  `capture-region = Alt+Shift+D` (Windows), `capture-element = Alt+Shift+E` and an empty
+  `capture-last`. A throwaway probe extension in the temp folder showed which `Alt+Shift+<letter>`
+  combinations Windows claims: A, C, N, R, U, W, X and Z are dropped, D, E, F, G, H, J, K, L, M, S
+  and V assign. The popup suite now asserts five rows and their labels.
+- **The offscreen helper was measured, not assumed.** In the loaded worker one `createDocument` +
+  `closeDocument` cycle took 11 ms + 0 ms, and `chrome.runtime.getContexts` reported the document
+  only between them (0 before, 1 after create, 0 after close): the helper lives for exactly one save
+  and leaves nothing behind. Reusing it would keep a renderer, its blob state and the job map alive
+  between saves, so the transient helper stays and the background helper tab is the leak that was
+  fixed.
+- **Screenshots regenerated and inspected.** `settings-keys.png` shows all five commands with
+  their keys and the Change shortcuts button; `settings-files.png` had been cut mid-field and now
+  shows the folder and the name preview. Both crops use the content group in a taller body, so the
+  panel's scroll area cannot clip the last field or leave empty space.
+- **Helper tabs no longer close before their switch can be reached.** The copy page and the
+  annotation editor shared one 2–2.5 s timer that started before the page could paint; both now use
+  `src/shared/auto-close.ts`: 8 s of wall-clock time, cancelled by any interaction, and the box is
+  checked once more at zero. A hidden tab's timers are throttled and a frozen tab's fire not at all,
+  so counting ticks left a tab in the background open for good; a deadline closes it on time, and the
+  visibility listener closes a frozen one the moment it is looked at. The copy page shows the count
+  in its hint, the editor next to **Keep editor open**. The annotate Playwright suite still passes
+  with the box ticked (the count never starts, so its `Saved to Downloads` status is unchanged).
+- **A shortcut no longer opens the Save As dialog.** With no popup open there is nothing to answer
+  it, so the modal window held the capture, its debugger session and its offscreen helper and each
+  press left another window behind. `runCommand` now passes `saveAs: false`; the popup still asks
+  as **Ask where to save** decides.
+- **Playwright popup suite passed** (23 custom buttons). It opens the Capture, Files and Keys
+  groups, asserts that Copy only is folded to 0 px while its parent is off and unfolds when
+  Copy to clipboard is on, and that `#name-prefix` is enabled: typing `my shot` flips the style to
+  My own start and the preview shows `my_shot`.
+- **New Playwright fixture suite passed** (`bun run e2e:pw:fixtures`). The seven local fixture
+  pages — short, 12000 px tall, lazy, fixed/sticky, sticky-after-the-first-screen, hover/click menu
+  and viewport units — are now loaded and asserted instead of sitting unused; the two new pages
+  were added for the hover menus and the After-the-first-screen switch.
+- **Raw-CDP suites passed with `CHROME_PATH` set** (message flow, popup behaviour, dropdown).
+  The dropdown suite caught a real regression in the first build of this change: the open Settings
+  panel forced `visibility: visible` and so painted and caught clicks above page 1, where no
+  dropdown could then open. The panel now inherits its page's visibility, and the suite passes.
+- **Screenshots regenerated** from the built extension: `popup-settings.png`, `settings-groups.png`,
+  `settings-list.png`, `settings-files.png`, `settings-keys.png` and `annotate-toggle.png` replace
+  `popup-settings-bottom.png` and the old settings crops in the guide and `docs/README.md`.
+- **Not run: a real Alt+Shift+F large capture, and a shortcut's silent save.** A keystroke cannot
+  be sent to the browser's command system from these tests, so "the shortcut counts as the
+  confirmation" and "a shortcut never opens the Save As dialog" are covered by the worker rule and
+  the unit tests, not by pressing the key on a very tall page. Likewise no tab was watched closing
+  at the end of the countdown: the countdown itself is unit-tested and the editor's Playwright
+  suite runs with the box ticked, so it never reaches zero. The 3 s console fold is unit-tested,
+  not watched through a stuck live capture.
+
+## 0.8.1 — shortcuts, copy only, naming and picker precision
+
+- **Unit suite: 207 tests, 924 expectations, 14 files, all passing.** New cases cover the
+  slice plan (the first screen is its own slice, then normal tiles), the
+  four naming styles and the folder in `buildFilename`, `sanitizeFolderName`, the stricter
+  preference sanitiser and the nested sub-option gating in `validateCaptureOptions`, and the
+  manifest's four commands with no `contextMenus` permission.
+- **Playwright popup suite passed.** It checks the four shortcut rows and their change button,
+  that Copy only and Choose the format stay disabled until Copy to clipboard is on, that the
+  name preview follows the selected style and folder, and that a pasted `1920x1080@2` fills both
+  fields and the density, after which ArrowUp and Shift+ArrowUp step the width by 1 and 10 px.
+- **Every other Playwright suite passed** — guide, picker, hover, annotate, run and the
+  raw-CDP captures — and the screenshots were regenerated from the built extension, because the
+  Settings page gained the new groups.
+- **Not run: the real keys, or a sticky element hidden by hand.** A keystroke cannot be sent
+  to the browser's command system from these tests, so the manifest registration and the worker
+  listener are covered by the unit rules, not by pressing Alt+Shift+S in a real session. The
+  After-the-first-screen slice plan is unit-tested; a real scrolling site with sticky headers was
+  not captured and checked by eye.
 
 ## 0.8.0 — editor scrub, layer-correct effects and toolbar pass
 
@@ -235,9 +479,8 @@ This file records what was run, what passed, and what was **not** run. A test is
   "Advanced" section that no longer exists, skipped step 8, and described a multi-browser
   matrix. It is updated to the current version, Chromium-only, and covers the four capture modes,
   the Monitor preset, all six Settings switches, the picker visuals and the picker-timeout default.
-- Fixed a real bug in `development/tests/e2e/ui-snapshots.ts`: the console-open scenario clicked a
-  non-existent `#console-toggle`; it now clicks tab 4. The fixture docs use the current "Scroll for
-  lazy images" label, and the raw-CDP double matches the `CdpTransport` signature.
+- The fixture docs use the current "Scroll for lazy images" label, and the raw-CDP double matches
+  the `CdpTransport` signature.
 
 ## 0.7.1 — active tab highlight
 
@@ -390,7 +633,8 @@ This file records what was run, what passed, and what was **not** run. A test is
 - **Playwright** verifies the Settings tab, its delay menu and six switches, and the presence of all
   four capture modes; the guide test now checks at least eight framed cards and at least ten screenshot references.
 - **Screenshots** regenerated from the real build, including `popup-settings.png`,
-  `popup-settings-bottom.png` and `settings-list.png`.
+  `popup-settings-bottom.png` and `settings-list.png` (0.8.2 replaced the bottom crop with
+  `settings-groups.png`, `settings-files.png` and `settings-keys.png`).
 - **Not verified in this environment:** a real Area/Element pick in a browser (the CDP picker path
   is covered by source research and the fixed-expression fallback by code review), the clipboard
   write, and tiled stitching on an actual very tall page. These need a manual pass in Chromium.
@@ -441,8 +685,8 @@ bun run screenshots:pw # regenerates docs/screenshots from the real build
 - **Playwright popup test:** passed. It loaded the real extension in Chromium, opened the real popup, and verified the font, controls, custom button layer, live regions, tab switching and dropdown ARIA.
 - **Playwright message-flow test:** passed. The popup's `START_CAPTURE` (now carrying the resolved target tab) reached the real service worker, a job record was created and reached a terminal state, console entries and the badge were written back, and an assertion guards against a `RESTRICTED_URL` regression.
 - **Playwright guide test:** passed. Five quick-start steps, at least eight framed cards and at least ten section screenshots loading successfully, and no in-view element left hidden after scrolling.
-- **Raw-CDP browser tests (`bun run e2e`):** passed on 4 December 2026 with `CHROME_PATH` pointing at the locally installed Playwright Chromium. The protocol run passed 17/17 cases at exact sizes (including 7680 × 4320, a 12000 px full page, sticky elements, the lazy-image warm-up and the aspect-ratio re-layout) and refused the over-limit and `chrome://` cases with the right codes; popup-behaviour passed 15/15 checks and dropdown 9/9. `bun run snapshots` rendered its three popup scenarios. `bun run verify` does not run these scripts.
-- **Screenshot generation:** passed. Twenty-one images are produced from the real extension: control crops at 3× device resolution with padding, and full popup/guide views at CSS resolution. The guide embeds nineteen of them. The generator syncs `dist/screenshots` before capturing the guide so its embedded images are never from the previous build.
+- **Raw-CDP browser tests (`bun run e2e`):** passed on 4 December 2026 with `CHROME_PATH` pointing at the locally installed Playwright Chromium. The protocol run passed 17/17 cases at exact sizes (including 7680 × 4320, a 12000 px full page, sticky elements, the lazy-image warm-up and the aspect-ratio re-layout) and refused the over-limit and `chrome://` cases with the right codes; popup-behaviour passed 15/15 checks and dropdown 9/9. `bun run verify` does not run these scripts.
+- **Screenshot generation:** passed. Twenty-three images are produced from the real extension: control crops at 3× device resolution with padding, and full popup/guide views at CSS resolution. The guide embeds twenty-one of them, and `docs/README.md` links all twenty-three. The generator syncs `dist/screenshots` before capturing the guide so its embedded images are never from the previous build.
 - **Source security audit:** one confirmed medium finding (MV3 worker unload) was fixed; all other reviewed surfaces were explicitly rejected as non-findings. See `SECURITY.md`.
 - **Manifest validation:** the project's own `scripts/validate.ts` passes; it enforces the Chromium MV3 manifest shape, permissions, declared-CSP safety and asset references.
 

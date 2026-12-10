@@ -74,6 +74,9 @@ export class Dropdown {
     panel.className = "dd-panel";
     panel.id = `dd-panel-${++panelSequence}`;
     panel.setAttribute("role", "listbox");
+    // The list takes its trigger's name, so a screen reader says what it is.
+    const label = this.select.getAttribute("aria-labelledby");
+    if (label) panel.setAttribute("aria-labelledby", label);
     this.button.setAttribute("aria-controls", panel.id);
     this.entries = [];
     let index = 0;
@@ -82,6 +85,8 @@ export class Dropdown {
         const label = document.createElement("div");
         label.className = "dd-group";
         label.textContent = child.label;
+        // A group title is not a choosable option.
+        label.setAttribute("role", "presentation");
         panel.append(label);
         for (const option of Array.from(child.children) as HTMLOptionElement[]) panel.append(this.entry(option, index++));
       } else if (child instanceof HTMLOptionElement) {
@@ -93,7 +98,10 @@ export class Dropdown {
     this.button.setAttribute("aria-expanded", "true");
     this.place();
     this.setActive(Math.max(0, this.entries.findIndex((e) => e.option.selected)));
-    requestAnimationFrame(() => panel.classList.add("is-open"));
+    // A list closed in the same frame must not be re-shown by this pending callback.
+    requestAnimationFrame(() => {
+      if (this.panel === panel) panel.classList.add("is-open");
+    });
     document.addEventListener("pointerdown", this.onOutside, true);
     document.addEventListener("keydown", this.onKey, true);
     window.addEventListener("resize", this.onResize);
@@ -182,6 +190,13 @@ export class Dropdown {
     if (el && reveal) this.reveal(el);
   }
 
+  /** Home and End: the first or last option that can be chosen, not a disabled one. */
+  private edge(last: boolean): void {
+    const order = last ? [...this.entries].reverse() : this.entries;
+    const entry = order.find((item) => !item.option.disabled);
+    if (entry) this.setActive(this.entries.indexOf(entry));
+  }
+
   private step(direction: 1 | -1): void {
     let next = this.active;
     for (let i = 0; i < this.entries.length; i++) {
@@ -213,8 +228,8 @@ export class Dropdown {
     if (event.key === "Escape") this.close(true);
     else if (event.key === "ArrowDown") this.step(1);
     else if (event.key === "ArrowUp") this.step(-1);
-    else if (event.key === "Home") this.setActive(0);
-    else if (event.key === "End") this.setActive(this.entries.length - 1);
+    else if (event.key === "Home") this.edge(false);
+    else if (event.key === "End") this.edge(true);
     else if (event.key === "Enter" || event.key === " ") {
       const entry = this.entries[this.active];
       if (entry) this.choose(entry.option);

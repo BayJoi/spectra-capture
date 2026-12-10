@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Fixture: hover menu</title>
+<style>
+body{margin:0;font-family:system-ui,sans-serif;background:#f4ebd8;color:#3b2415;padding:40px 24px}
+h1{font-size:22px}
+.row{display:flex;gap:16px;margin-top:24px}
+.box{position:relative;width:260px;padding:20px;border:2px solid #3b2415;background:#fbf7ee}
+/* CSS-only menu: it exists only while the pointer rests on the box. */
+.hover-menu{position:absolute;left:20px;top:100%;width:220px;padding:10px 0;border:2px solid #3b2415;background:#fbf7ee;visibility:hidden;opacity:0}
+.box:hover .hover-menu{visibility:visible;opacity:1}
+.hover-menu a{display:block;padding:6px 12px;color:#3b2415;text-decoration:none}
+.hover-menu a:hover{background:#f2d0b8}
+/* JavaScript menu: it stays open after a click, which is what the capture delay is for. */
+.js-menu{margin-top:8px;padding:10px 0;border:2px solid #23406b;background:#fbf7ee;display:none}
+.js-menu.is-open{display:block}
+.js-menu a{display:block;padding:6px 12px;color:#23406b;text-decoration:none}
+button{height:34px;padding:0 12px;border:2px solid #3b2415;background:#fbf7ee;font:inherit;font-weight:700;cursor:pointer}
+</style>
+</head>
+<body>
+<h1>Hover and click menus</h1>
+<p>The left box opens a CSS <code>:hover</code> menu. The right box opens a JavaScript menu that only a click opens.</p>
+<div class="row">
+  <div class="box">
+    <strong>Hover me</strong>
+    <div class="hover-menu"><a href="#one">Hover item one</a><a href="#two">Hover item two</a></div>
+  </div>
+  <div class="box">
+    <strong>Click me</strong>
+    <button type="button" id="open-js">Open menu</button>
+    <div class="js-menu" id="js-menu"><a href="#a">Menu item A</a><a href="#b">Menu item B</a></div>
+  </div>
+</div>
+<script>
+  document.getElementById("open-js").addEventListener("click", function () {
+    document.getElementById("js-menu").classList.toggle("is-open");
+  });
+</script>
+</body>
+</html>

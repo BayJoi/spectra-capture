@@ -1,14 +1,16 @@
 /**
  * REAL-BROWSER TEST of the dropdowns. It clicks each dropdown with a real mouse press, scrolls a
  * list with a real mouse wheel, and checks that the list stays open. It also checks that a list
- * opens every time, including when its chosen item is near the bottom.
+ * opens every time, including when its chosen item is near the bottom. The last case uses keys
+ * only: a real ArrowDown opens a focused trigger, the arrows move the highlight, Enter chooses the
+ * highlighted row and Escape closes without a change.
  *
  *   CHROME_PATH="/path/to/chromium" bun development/tests/e2e/dropdown.e2e.ts
  *   CHROME_PATH=... SPECTRA_DIST=/some/built/folder bun development/tests/e2e/dropdown.e2e.ts   (defaults to dist/)
  */
 import { join } from "node:path";
 import { DEFAULT_PREFS } from "../../../src/settings/settings-store";
-import { DevToolsTransport, launchBrowser, openPage } from "./devtools";
+import { clearProfile, createChecks, openBrowserPage, popupStub, serveFolder, tempProfile } from "./devtools";
 
 const binary = process.env.CHROME_PATH;
 if (!binary) {
@@ -17,33 +19,12 @@ if (!binary) {
 }
 
 const DIST = process.env.SPECTRA_DIST ?? join(import.meta.dir, "../../../dist");
-const server = Bun.serve({
-  port: 0,
-  async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (path.includes("..")) return new Response("not found", { status: 404 });
-    const file = Bun.file(join(DIST, path === "/" ? "popup.html" : path));
-    return (await file.exists()) ? new Response(file) : new Response("not found", { status: 404 });
-  },
-});
-
-const stub = `(() => {
-  const make = (data) => ({
-    async get(key) { const out = {}; for (const k of Array.isArray(key) ? key : [key]) if (data[k] !== undefined) out[k] = data[k]; return out; },
-    async set(items) { Object.assign(data, items); },
-  });
-  window.chrome = {
-    storage: { local: make({ prefs: ${JSON.stringify(DEFAULT_PREFS)} }), session: make({}), onChanged: { addListener() {} } },
-    runtime: { sendMessage: async () => ({ ok: true, jobId: "test" }), getURL: (p) => p, onMessage: { addListener() {} } },
-    tabs: { create() {} },
-  };
-})();`;
+const server = serveFolder(DIST);
+const stub = popupStub(DEFAULT_PREFS);
 
 const port = 9800 + Math.floor(Math.random() * 100);
-const browser = await launchBrowser(binary, port, join(import.meta.dir, "../../../.e2e-dropdown-profile"));
-const transport = new DevToolsTransport(new Map([[1, await openPage(browser.browser, port)]]));
-await transport.attach(1);
-const send = <T>(method: string, params: Record<string, unknown> = {}) => transport.send<T>(1, method, params);
+const profile = tempProfile("dropdown");
+const { browser, transport, send } = await openBrowserPage(binary, port, profile);
 
 await send("Page.enable");
 await send("Page.addScriptToEvaluateOnNewDocument", { source: stub });
@@ -73,14 +54,17 @@ async function clickElement(selector: string, index = 0): Promise<void> {
   await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button: "left", clickCount: 1 });
 }
 
+/** A real key press: the browser sees a keydown and keyup, as from the user's own keyboard. */
+async function pressKey(key: string, keyCode: number): Promise<void> {
+  const event = { key, code: key, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
+  await send("Input.dispatchKeyEvent", { type: "keyDown", ...event });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", ...event });
+}
+
 const isOpen = (): Promise<boolean> => evalJson<boolean>(`return !!document.querySelector('.dd-panel.is-open');`);
 const pause = (ms = 450): Promise<void> => Bun.sleep(ms);
 
-interface Check { name: string; pass: boolean; detail: string }
-const checks: Check[] = [];
-const check = (name: string, pass: boolean, detail = ""): void => {
-  checks.push({ name, pass, detail });
-};
+const { checks, check } = createChecks();
 
 // 1. A dropdown opens on a real click.
 await clickElement(".dd-button", 0);
@@ -133,6 +117,43 @@ await clickElement(".dd-button", 3);
 await pause(450);
 check("format list opens on the Output page", await isOpen());
 
+// 7. Keyboard only, in real Chrome: the focused trigger opens the density list with ArrowDown, the
+//    arrows move the highlight, End lands on a row, Enter chooses it, Escape closes without a change.
+await pressKey("Escape", 27);
+await pause(350);
+const focusDensity = (): Promise<null> => evalJson<null>(`document.querySelector('#dpr + .dd-button').focus(); return null;`);
+const highlighted = (): Promise<{ id: string | null; text: string }> => evalJson<{ id: string | null; text: string }>(
+  `const b = document.querySelector('#dpr + .dd-button'); const id = b.getAttribute('aria-activedescendant'); const row = id ? document.getElementById(id) : null; return { id, text: row ? (row.textContent || '') : '' };`);
+const densityValue = (): Promise<string> => evalJson<string>(`return document.getElementById('dpr').value;`);
+
+await focusDensity();
+await pressKey("ArrowDown", 40);
+await pause(450);
+check("ArrowDown on the focused trigger opens the density list", await isOpen());
+const firstRow = await highlighted();
+await pressKey("ArrowDown", 40);
+const nextRow = await highlighted();
+check("ArrowDown moves the keyboard highlight", nextRow.id !== null && nextRow.id !== firstRow.id, `${firstRow.id} -> ${nextRow.id}`);
+await pressKey("End", 35);
+const endRow = await highlighted();
+check("End lands on a row", endRow.id !== null && endRow.text !== "", endRow.text);
+const wantedText = JSON.stringify(endRow.text);
+const expectedValue = await evalJson<string>(`const s = document.getElementById('dpr'); const o = Array.from(s.options).find((o) => (o.textContent || '') === ${wantedText}); return o ? o.value : '';`);
+await pressKey("Enter", 13);
+await pause(450);
+const afterEnter = await evalJson<{ value: string; shown: string; open: boolean; focused: boolean }>(
+  `const b = document.querySelector('#dpr + .dd-button'); return { value: document.getElementById('dpr').value, shown: b.querySelector('.dd-value').textContent, open: !!document.querySelector('.dd-panel.is-open'), focused: document.activeElement === b };`);
+check("Enter chooses the highlighted row", afterEnter.value === expectedValue && afterEnter.shown === endRow.text,
+  `value ${afterEnter.value}, expected ${expectedValue}, shows "${afterEnter.shown}", wanted "${endRow.text}"`);
+check("Enter closes the list and returns focus to the trigger", !afterEnter.open && afterEnter.focused,
+  `open ${afterEnter.open}, focused ${afterEnter.focused}`);
+await focusDensity();
+await pressKey("ArrowDown", 40);
+await pause(450);
+await pressKey("Escape", 27);
+await pause(350);
+check("Escape closes the list without changing the value", !(await isOpen()) && (await densityValue()) === afterEnter.value);
+
 const failed = checks.filter((c) => !c.pass);
 for (const c of checks) console.log(`${c.pass ? "PASS" : "FAIL"}  ${c.name}${c.detail ? ` (${c.detail})` : ""}`);
 console.log(`\n${checks.length - failed.length} of ${checks.length} checks passed.`);
@@ -141,4 +162,5 @@ await transport.detach(1);
 browser.browser.close();
 browser.stop();
 server.stop();
+await clearProfile(profile);
 process.exit(failed.length === 0 ? 0 : 1);

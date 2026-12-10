@@ -22,6 +22,22 @@ describe("log buffer", () => {
     expect(stored.map((e) => e.message)).toEqual(Array.from({ length: 50 }, (_, i) => `line ${i}`));
   });
 
+  test("a line repeated within three seconds is folded into one counted line", () => {
+    const same = { id: "a", time: 1_000, level: "warn" as const, source: "sw" as const, message: "same" };
+    let list: LogEntry[] = [];
+    list = appendLogEntries(list, same);
+    list = appendLogEntries(list, { ...same, id: "b", time: 2_000 });
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ id: "b", count: 2 });
+    // A line after the window is its own row again.
+    list = appendLogEntries(list, { ...same, id: "c", time: 9_000 });
+    expect(list).toHaveLength(2);
+    // A different level or message is never folded into the line before it.
+    list = appendLogEntries(list, { ...same, id: "d", time: 9_100, level: "error" });
+    list = appendLogEntries(list, { ...same, id: "e", time: 9_200, message: "other" });
+    expect(list.map((e) => e.id)).toEqual(["b", "c", "d", "e"]);
+  });
+
   test("messages lose control characters and are capped", () => {
     expect(cleanMessage("line one\nline two\u0007")).toBe("line one line two");
     expect(cleanMessage("x".repeat(500)).length).toBe(301);

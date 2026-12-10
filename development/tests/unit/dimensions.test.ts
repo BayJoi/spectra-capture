@@ -164,6 +164,41 @@ describe("allowedDprs and validateRequest", () => {
     expect(on.ok && on.value.pickTimeout).toBe(true);
   });
 
+  test("element padding is validated, and copy-only needs clipboard copy", () => {
+    const padded = validateCaptureOptions({ ...baseOptions, padding: "8" });
+    expect(padded.ok && padded.value.padding).toBe(8);
+    expect(validateCaptureOptions({ ...baseOptions, padding: 65 })).toMatchObject({
+      ok: false,
+      fields: [],
+      message: expect.stringContaining("Element padding"),
+    });
+    // On their own the sub-options would skip a save or open a choice with no effect.
+    const dropped = validateCaptureOptions({ ...baseOptions, copyOnly: true, editorFormatChoice: true });
+    expect(dropped.ok && dropped.value.copyOnly).toBe(false);
+    expect(dropped.ok && dropped.value.editorFormatChoice).toBe(false);
+    const kept = validateCaptureOptions({
+      ...baseOptions, copyToClipboard: true, copyOnly: true, editorFormatChoice: true,
+    });
+    expect(kept.ok && kept.value.copyOnly).toBe(true);
+    expect(kept.ok && kept.value.editorFormatChoice).toBe(true);
+    expect(validateCaptureOptions({ ...baseOptions, hideFixedAfterFirstScreen: true })).toMatchObject({ ok: true });
+    const after = validateCaptureOptions({ ...baseOptions, hideFixed: true, hideFixedAfterFirstScreen: true });
+    expect(after.ok && after.value.hideFixedAfterFirstScreen).toBe(true);
+    const fallback = validateCaptureOptions({ ...baseOptions, hideFixedAfterFirstScreen: true });
+    expect(fallback.ok && fallback.value.hideFixedAfterFirstScreen).toBe(false);
+  });
+
+  test("the file name style and folder are bounded", () => {
+    const named = validateCaptureOptions({
+      ...baseOptions, filenameStyle: "site", filePrefix: "x".repeat(80), folder: "f".repeat(80),
+    });
+    expect(named.ok && named.value.filenameStyle).toBe("site");
+    expect(named.ok && named.value.filePrefix).toHaveLength(32);
+    expect(named.ok && named.value.folder).toHaveLength(40);
+    const unknown = validateCaptureOptions({ ...baseOptions, filenameStyle: "hash" });
+    expect(unknown.ok && unknown.value.filenameStyle).toBe("size");
+  });
+
   test("rejects an invalid delay and a malformed region", () => {
     expect(validateCaptureOptions({ ...baseOptions, delay: 7 }).ok).toBe(false);
     // Malformed region geometry is ignored, not trusted — the worker picks the real region.

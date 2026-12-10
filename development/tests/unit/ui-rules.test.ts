@@ -117,6 +117,31 @@ describe("four pages and no ratio preview", () => {
     expect(html).toMatch(/id="tab-4"[^>]*>[\s\S]*?data-i18n="ui\.tabConsole"/);
   });
 
+  test("the Settings page is split into short groups and the start field is editable", () => {
+    const html = read("src/popup/popup.html");
+    const ts = read("src/popup/popup.ts");
+    const css = read("src/popup/popup.css");
+    for (const n of [1, 2, 3]) {
+      expect(html).toContain(`id="set-tab-${n}"`);
+      expect(html).toContain(`id="set-panel-${n}"`);
+    }
+    expect(ts).toContain("function goToSettingsGroup(");
+    expect(css).toContain(".sub-page.is-active");
+    // A sub-option folds away with its parent switch instead of always taking space.
+    expect(html).toContain('class="tool-group"');
+    expect(html).toContain('class="tool-sub"');
+    expect(css).toContain(".tool-group:has(> .tool-row input:not(:checked)) > .tool-sub");
+    // Typing a start selects My own start; the field is never disabled.
+    expect(ts).not.toContain("namePrefixInput.disabled");
+    expect(ts).toContain('nameStyleSelect.value = "custom"');
+    // The Console log layout belongs to the Console page, never to the Settings page.
+    expect(css).toContain("#page-4 .log");
+    expect(css).not.toContain("#page-3 .log");
+    // A repeated console line is counted instead of repeated.
+    expect(css).toContain(".log-count");
+    expect(read("src/shared/job-store.ts")).toContain("LOG_REPEAT_WINDOW_MS");
+  });
+
   test("no code, message, element or style for the ratio preview or the live stage is left", () => {
     const banned = /runPreview|START_PREVIEW|PREVIEW_RESULT|captureScaled|ratio-grid|preview-run|preview-live|class="tile|\.tile\b|screencast|LivePreview|live-view|live-transport/;
     for (const file of filesUnder("src")) expect({ file, hit: banned.test(read(file)) }).toEqual({ file, hit: false });
@@ -329,8 +354,9 @@ describe("shared interaction and motion language", () => {
     // A handle press becomes a resize only after movement, so small marks stay clickable.
     expect(ts).toContain("PendingHandle");
     expect(ts).toContain("HANDLE_SLOP");
-    // The Blend menu reuses the dropdown's reveal and stagger, from one shared stylesheet.
-    expect(ts).toContain('blendList.classList.add("is-open")');
+    // The three menus share one open/close helper, so their reveal and stagger cannot drift.
+    expect(ts).toContain('menu.panel.classList.add("is-open")');
+    expect(ts).toContain("dropdowns.push(blendMenu, fontMenu, previewMenu)");
     expect(html).toContain('href="dropdown.css"');
     expect(read("src/popup/popup.html")).toContain('href="dropdown.css"');
     expect(html).toContain('class="dd-panel" id="blend-list"');
@@ -441,9 +467,38 @@ describe("bundled font and manifest keyboard commands", () => {
     ]);
   });
 
-  test("the manifest defines no global commands and the popup has no modifier-key handler", () => {
-    expect(JSON.parse(read("public/manifest.json")).commands).toBeUndefined();
-    expect(read("src/popup/popup.ts")).not.toMatch(/ctrlKey|metaKey/);
+  test("shortcuts are declared once, with at most four suggested keys, and no context-menu permission", () => {
+    const manifest = JSON.parse(read("public/manifest.json"));
+    const commands = manifest.commands as Record<string, { suggested_key?: Record<string, string>; description?: string }>;
+    expect(Object.keys(commands).sort()).toEqual([
+      "capture-element", "capture-fullpage", "capture-last", "capture-region", "capture-visible",
+    ]);
+    let suggested = 0;
+    for (const [name, command] of Object.entries(commands)) {
+      expect(command.description, `${name} needs a description`).toBeTruthy();
+      if (command.suggested_key) suggested += 1;
+      for (const [platform, key] of Object.entries(command.suggested_key ?? {})) {
+        expect(["default", "windows", "mac", "linux", "chromeos"]).toContain(platform);
+        expect(key, `${name} on ${platform}`).toMatch(/^(Ctrl|Alt|Command|MacCtrl|Shift)\+/);
+      }
+    }
+    // Chrome refuses to load an extension that suggests a key for more than four commands, so the
+    // fifth command (the saved mode) ships unbound and is bound on the browser's own page.
+    expect(suggested).toBe(4);
+    expect(commands["capture-last"]?.suggested_key).toBeUndefined();
+    expect(commands["capture-visible"]?.suggested_key?.["default"]).toBe("Alt+Shift+V");
+    expect(commands["capture-region"]?.suggested_key?.["default"]).toBe("Alt+Shift+A");
+    // Windows itself claims Alt+Shift+A, and Chrome then drops the suggestion without a word
+    // (measured: getAll returns an empty shortcut), so the area pick has its own Windows key.
+    expect(commands["capture-region"]?.suggested_key?.["windows"]).toBe("Alt+Shift+D");
+    expect(manifest.permissions).not.toContain("contextMenus");
+    // Chrome cannot rebind a shortcut in code, so the popup opens the browser's own page for it.
+    expect(read("src/popup/popup.ts")).toContain("chrome://extensions/shortcuts");
+    // The shortcuts themselves are handled by the service worker, not by a popup key handler.
+    expect(read("src/background/service-worker.ts")).toContain("chrome.commands.onCommand.addListener");
+    // A shortcut press is its own confirmation, so a large capture from the keyboard starts
+    // instead of waiting for a second press that no popup is there to receive.
+    expect(read("src/background/service-worker.ts")).toContain("captureOptionsFromPrefs(prefs, mode ?? prefs.mode, true)");
   });
 });
 

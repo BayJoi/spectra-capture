@@ -10,13 +10,27 @@
 export {};
 
 import { pulse } from "../popup/motion";
+import { closeCountdown } from "../shared/auto-close";
+import { saveBlob } from "../shared/download-wait";
+import { applyMotionPreference } from "../shared/motion-pref";
 import { base64ToBlob } from "../shared/base64";
-import { el } from "../shared/dom";
+import { el, onResize } from "../shared/dom";
 import { readPendingImage, type PendingImage } from "../shared/pending-image";
 import { hydrateButtons, hydrateButton } from "../ui/button";
 import { ColorPicker } from "../ui/color-picker";
 import { enhanceRange, paintRange } from "../ui/range";
-import { safeDownloadName } from "../validation/filename";
+import { safeDownloadPath } from "../validation/filename";
+import {
+  clampPercent,
+  DEFAULT_PREVIEW,
+  parsePreviewSetting,
+  PREVIEW_CHOICES,
+  previewScaleFor,
+  previewSummary,
+  type PreviewChoice,
+  type PreviewSetting,
+} from "../shared/preview-scale";
+import type { ImageFormat } from "../shared/types";
 
 const MAX_UNDO = 50;
 const MIXED = Symbol("mixed");
@@ -115,7 +129,11 @@ let localFonts: FontChoice[] = [];
 let fontsScanned = false;
 
 interface ShapeBase { id: number; style: Style; visible: boolean; locked: boolean; name: string }
-interface PathShape extends ShapeBase { kind: "path"; tool: "pen" | "highlight" | "eraser"; points: Point[] }
+interface PathShape extends ShapeBase {
+  kind: "path"; tool: "pen" | "highlight" | "eraser"; points: Point[];
+  /** Indices where a merged stroke starts again, so two strokes never join. */
+  cuts?: number[];
+}
 interface LineShape extends ShapeBase { kind: "line"; tool: "line" | "arrow"; start: Point; end: Point }
 interface BoxShape extends ShapeBase { kind: "box"; tool: "rect" | "ellipse" | "blur" | "pixelate"; start: Point; end: Point }
 interface TextShape extends ShapeBase { kind: "text"; tool: "text"; at: Point; text: string }
@@ -311,6 +329,10 @@ const redoBtn = el<HTMLButtonElement>("redo");
 const clearBtn = el<HTMLButtonElement>("clear");
 const saveBtn = el<HTMLButtonElement>("save");
 const keepOpen = el<HTMLInputElement>("keep-open");
+const closeIn = el<HTMLElement>("close-in");
+const mastExport = el<HTMLElement>("mast-export");
+const exportFormatSelect = el<HTMLSelectElement>("export-format");
+const exportQuality = el<HTMLInputElement>("export-quality");
 const zoomOut = el<HTMLButtonElement>("zoom-out");
 const zoomIn = el<HTMLButtonElement>("zoom-in");
 const zoomFit = el<HTMLButtonElement>("zoom-fit");
@@ -375,6 +397,10 @@ const shadowX = el<HTMLInputElement>("shadow-x");
 const shadowXOut = el<HTMLOutputElement>("shadow-x-out");
 const shadowY = el<HTMLInputElement>("shadow-y");
 const shadowYOut = el<HTMLOutputElement>("shadow-y-out");
+const previewBtn = el<HTMLButtonElement>("preview-btn");
+const previewChoiceText = el<HTMLElement>("preview-value");
+const previewList = el<HTMLUListElement>("preview-list");
+const previewPercent = el<HTMLInputElement>("preview-percent");
 const shadowBlur = el<HTMLInputElement>("shadow-blur");
 const shadowBlurOut = el<HTMLOutputElement>("shadow-blur-out");
 const shadowOpacity = el<HTMLInputElement>("shadow-opacity");
@@ -406,6 +432,12 @@ const selCountEl = el<HTMLElement>("sel-count");
 document.body.append(blendList, fontPanel);
 
 let pending: PendingImage | null = null;
+/** The editor's own export choice. Only shown when the setting is on. */
+let exportChoices = false;
+/** Copy instead of saving, when "Copy only" was set with clipboard copy. */
+let copyOnlyAction = false;
+let exportFormat: ImageFormat = "png";
+let exportQualityValue = 92;
 let baseImage: HTMLImageElement | null = null;
 let baseCanvas: HTMLCanvasElement | null = null;
 let imageUrl: string | null = null;
@@ -437,6 +469,21 @@ const undoStack: Snapshot[] = [];
 const redoStack: Snapshot[] = [];
 let viewScale = 1;
 let zoomMode: "fit" | "manual" = "fit";
+/**
+ * The capture in image pixels. The on-screen canvas can be smaller than this (see previewScale), so
+ * every geometry question — bounds, clips, snapping, the overlay — asks these, never the canvas.
+ */
+let imageW = 0;
+let imageH = 0;
+/** How much smaller the on-screen canvas is than the capture; 1 is full resolution. */
+let previewScale = 1;
+/**
+ * The scale of the paint in progress. It is the canvas' own `previewScale` while the editor repaints,
+ * and 1 while Save or Copy renders the full capture, so an effect must sample with this and never
+ * with `previewScale`: sampling a full-size export through the preview divisor reads the wrong area.
+ */
+let paintScale = 1;
+let previewSetting: PreviewSetting = DEFAULT_PREVIEW;
 /** Middle-button pan state for the stage. */
 let pan: { pointerId: number; x: number; y: number; left: number; top: number } | null = null;
 /** Density factor applied to remembered defaults and shadow presets on load. */
@@ -582,34 +629,23 @@ function updateHistoryButtons(): void {
   redoBtn.disabled = redoStack.length === 0;
   clearBtn.disabled = shapes.length === 0;
 }
-function undo(): void {
+/** Moves one step between the two stacks; undo and redo differ only in direction and message. */
+function stepHistory(from: typeof undoStack, to: typeof undoStack, message: string): void {
   if (colorPicker.isOpen) colorPicker.close(false);
   if (tx && !tx.done) cancelTx();
-  const prev = undoStack.pop();
-  if (!prev) return;
-  redoStack.push(snapshot());
-  applySnapshot(prev);
+  const previous = from.pop();
+  if (!previous) return;
+  to.push(snapshot());
+  applySnapshot(previous);
   pruneSelection();
   renderLayers();
   syncInspector();
   render();
   updateHistoryButtons();
-  setStatus("Undid last change");
+  setStatus(message);
 }
-function redo(): void {
-  if (colorPicker.isOpen) colorPicker.close(false);
-  if (tx && !tx.done) cancelTx();
-  const next = redoStack.pop();
-  if (!next) return;
-  undoStack.push(snapshot());
-  applySnapshot(next);
-  pruneSelection();
-  renderLayers();
-  syncInspector();
-  render();
-  updateHistoryButtons();
-  setStatus("Redid last change");
-}
+function undo(): void { stepHistory(undoStack, redoStack, "Undid last change"); }
+function redo(): void { stepHistory(redoStack, undoStack, "Redid last change"); }
 function pruneSelection(): void {
   const valid = new Set(shapes.map((s) => s.id));
   for (const id of selected) if (!valid.has(id)) selected.delete(id);
@@ -623,8 +659,8 @@ function restoreRedo(): void {
 function toCanvasPoint(event: PointerEvent | MouseEvent): Point {
   const rect = canvas.getBoundingClientRect();
   return {
-    x: (event.clientX - rect.left) * (canvas.width / Math.max(1, rect.width)),
-    y: (event.clientY - rect.top) * (canvas.height / Math.max(1, rect.height)),
+    x: (event.clientX - rect.left) * (imageW / Math.max(1, rect.width)),
+    y: (event.clientY - rect.top) * (imageH / Math.max(1, rect.height)),
   };
 }
 function boxOf(a: Point, b: Point): Box {
@@ -647,8 +683,8 @@ function intersects(a: Box, b: Box): boolean {
 function clipToCapture(box: Box): Box | null {
   const x = Math.max(0, box.x);
   const y = Math.max(0, box.y);
-  const right = Math.min(canvas.width, box.x + box.w);
-  const bottom = Math.min(canvas.height, box.y + box.h);
+  const right = Math.min(imageW, box.x + box.w);
+  const bottom = Math.min(imageH, box.y + box.h);
   if (right - x < 1 || bottom - y < 1) return null;
   return { x, y, w: right - x, h: bottom - y };
 }
@@ -743,8 +779,11 @@ function hitShape(shape: Shape, point: Point): boolean {
   const slop = HIT_SLOP / Math.max(viewScale, 0.0001);
   const tolerance = style.width / 2 + slop;
   if (shape.kind === "path") {
+    const cuts = shape.cuts ?? [];
     if (shape.points.length === 1) return distanceSq(point, shape.points[0]!, shape.points[0]!) <= tolerance ** 2;
     for (let i = 1; i < shape.points.length; i += 1) {
+      // The segment that crosses a cut is not drawn, so it must not catch a click either.
+      if (cuts.includes(i)) continue;
       if (distanceSq(point, shape.points[i - 1]!, shape.points[i]!) <= tolerance ** 2) return true;
     }
     return false;
@@ -906,7 +945,7 @@ function repaintAfterStyle(before: Box | null, hasTargets: boolean, veilChanged:
   // Paint at commit time, not on the next frame: a pixel read, Save or export right after a click
   // must never see the previous frame.
   flushRender();
-  paintRegion(inflate(box, 8));
+  paintRegion(ctx, inflate(box, 8), previewScale);
 }
 /** Paints the pending frame immediately; pixel readers must never see a stale canvas. */
 function flushRender(): void {
@@ -916,7 +955,7 @@ function flushRender(): void {
   const region = fullDirty ? null : dirty;
   dirty = null;
   fullDirty = false;
-  paintRegion(region);
+  paintRegion(ctx, region, previewScale);
 }
 function previewValue(field: StyleField, value: Style[StyleField]): void {
   if (!tx || tx.done || tx.field !== field) beginTx(field);
@@ -1176,13 +1215,14 @@ function drawShape(context: CanvasRenderingContext2D, shape: Shape): void {
     if (shape.tool === "eraser") {
       const source = eraseSource ?? baseCanvas;
       const pattern = source ? context.createPattern(source, "no-repeat") : null;
+      // The pattern comes from the canvas, which can be smaller than the capture.
+      if (pattern && paintScale !== 1) pattern.setTransform(new DOMMatrix([paintScale, 0, 0, paintScale, 0, 0]));
       context.strokeStyle = pattern ?? s.stroke;
       context.lineWidth = Math.max(s.width, 2);
       context.setLineDash([]);
     }
     context.beginPath();
-    shape.points.forEach((p, i) => (i === 0 ? context.moveTo(p.x, p.y) : context.lineTo(p.x, p.y)));
-    if (shape.points.length === 1) { const p = shape.points[0]!; context.lineTo(p.x + 0.01, p.y + 0.01); }
+    tracePath(context, shape.points, shape.cuts);
     context.stroke();
   } else if (shape.kind === "line") {
     paintLine(context, shape, s);
@@ -1306,6 +1346,39 @@ function drawHead(
 }
 
 /**
+ * Traces a freehand stroke as subpaths of quadratic curves through the midpoint of each pair of
+ * samples. A raw polyline shows a corner at every sample, which is what made a fast pen or
+ * highlight stroke look built from short straight pieces; a curve through the midpoints bends.
+ * `cuts` are the indices where a merged stroke starts again, so two strokes in one layer never
+ * get joined by a line from the end of one to the start of the next.
+ */
+function tracePath(context: CanvasRenderingContext2D, points: readonly Point[], cuts: readonly number[] = []): void {
+  const total = points.length;
+  let start = 0;
+  let cut = 0;
+  while (start < total) {
+    const next = cut < cuts.length ? Math.min(total, cuts[cut]!) : total;
+    cut += 1;
+    if (next <= start) continue;
+    const first = points[start]!;
+    context.moveTo(first.x, first.y);
+    if (next - start === 1) {
+      // A single click still draws a dot: a zero-length stroke paints nothing without a nudge.
+      context.lineTo(first.x + 0.01, first.y + 0.01);
+    } else {
+      for (let i = start + 1; i < next - 1; i += 1) {
+        const point = points[i]!;
+        const after = points[i + 1]!;
+        context.quadraticCurveTo(point.x, point.y, (point.x + after.x) / 2, (point.y + after.y) / 2);
+      }
+      const last = points[next - 1]!;
+      context.lineTo(last.x, last.y);
+    }
+    start = next;
+  }
+}
+
+/**
  * Cached blur pixels. A blur mark is repainted with every frame it touches, and a 200 px blur over a
  * large area costs hundreds of milliseconds, so the filtered result is kept until its box or radius
  * changes. Only the base pixels and the radius matter; opacity is applied when the cache is drawn.
@@ -1317,6 +1390,8 @@ function drawHead(
  */
 interface BlurCache {
   radius: number;
+  /** Paint scale the pixels were filtered at; a full-size export cannot reuse a preview's blur. */
+  scale: number;
   /** Scene revision the pixels were filtered from; a change below the mark invalidates them. */
   epoch: number;
   /** Source and destination rectangle in canvas pixels. */
@@ -1391,7 +1466,7 @@ function stopBlurPreview(): void {
 /** The preview scale for a blur mark, or 1 when the direct full-resolution path is fine. */
 function blurPreviewScale(shape: Shape): number {
   return shape.kind === "box" && shape.tool === "blur"
-    ? blurScaleFor(canvas.width * canvas.height, Math.max(2, shape.style.width), 6)
+    ? blurScaleFor(imageW * imageH, Math.max(2, shape.style.width), 6)
     : 1;
 }
 function startBlurPreview(shape: Shape): void {
@@ -1399,8 +1474,8 @@ function startBlurPreview(shape: Shape): void {
   if (!baseCanvas || shape.kind !== "box" || shape.tool !== "blur") return;
   const scale = blurPreviewScale(shape);
   if (scale < 2) return;
-  const width = Math.max(1, Math.ceil(canvas.width / scale));
-  const height = Math.max(1, Math.ceil(canvas.height / scale));
+  const width = Math.max(1, Math.ceil(imageW / scale));
+  const height = Math.max(1, Math.ceil(imageH / scale));
   const surface = (): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null => {
     const canvas = document.createElement("canvas");
     canvas.width = width;
@@ -1520,7 +1595,8 @@ function paintBlur(
   // A gesture or radius scrub filters the pre-scaled scene below at display resolution, so an 8K
   // mark does not resample the capture every frame. The exact blur is rebuilt on commit.
   if (blurPreview && paintingBlurPreview) {
-    const ratio = blurPreview.scale;
+    // The preview surface is display-sized, so the ratio comes from its own width, not the canvas.
+    const ratio = Math.max(1, blurPreview.el.width) / Math.max(1, imageW);
     if (!blurScratch) blurScratch = document.createElement("canvas");
     const small = blurScratch;
     // The preview blur is further reduced to a small surface: the filter cost scales with pixels,
@@ -1543,7 +1619,7 @@ function paintBlur(
   }
   const entry = blurCache.get(id);
   const exact = entry !== undefined && entry.radius === radius && entry.epoch === sceneEpoch
-    && entry.sx === sx && entry.sy === sy && entry.sw === sw && entry.sh === sh;
+    && entry.scale === paintScale && entry.sx === sx && entry.sy === sy && entry.sw === sw && entry.sh === sh;
   context.globalAlpha = s.opacity;
   if (exact && entry) {
     // Refresh the entry's position in the map so the least recently drawn mark is evicted first.
@@ -1572,12 +1648,13 @@ function paintBlur(
   if (!sctx) {
     // No 2D context at all: filter the marked area directly, limited to its padding.
     context.filter = `blur(${radius}px)`;
-    context.drawImage(source, sx, sy, sw, sh, sx, sy, sw, sh);
+    context.drawImage(source, sx / paintScale, sy / paintScale, sw / paintScale, sh / paintScale, sx, sy, sw, sh);
     context.filter = "none";
     return;
   }
   sctx.filter = `blur(${Math.max(1, radius / scale)}px)`;
-  sctx.drawImage(source, sx, sy, sw, sh, 0, 0, bw, bh);
+  // The scene is sampled from the canvas itself, which may be smaller than the capture.
+  sctx.drawImage(source, sx / paintScale, sy / paintScale, sw / paintScale, sh / paintScale, 0, 0, bw, bh);
   sctx.filter = "none";
 
   const fullBytes = sw * sh * 4;
@@ -1608,7 +1685,7 @@ function paintBlur(
     if (oldest === undefined) break;
     forgetBlur(oldest);
   }
-  blurCache.set(id, { radius, epoch: sceneEpoch, sx, sy, sw, sh, small, full, bytes });
+  blurCache.set(id, { radius, scale: paintScale, epoch: sceneEpoch, sx, sy, sw, sh, small, full, bytes });
   blurCacheBytes += bytes;
 }
 
@@ -1624,7 +1701,7 @@ function captureScene(
   const sctx = source.getContext("2d");
   if (!sctx) return null;
   sctx.clearRect(0, 0, sw, sh);
-  sctx.drawImage(context.canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+  sctx.drawImage(context.canvas, sx / paintScale, sy / paintScale, sw / paintScale, sh / paintScale, 0, 0, sw, sh);
   return source;
 }
 
@@ -1658,7 +1735,7 @@ function paintEffect(
     if (pctx) {
       pctx.clearRect(0, 0, bw, bh);
       pctx.imageSmoothingEnabled = true;
-      pctx.drawImage(source, area.x, area.y, area.w, area.h, 0, 0, bw, bh);
+      pctx.drawImage(source, area.x / paintScale, area.y / paintScale, area.w / paintScale, area.h / paintScale, 0, 0, bw, bh);
       context.imageSmoothingEnabled = false;
       context.globalAlpha = s.opacity;
       context.drawImage(pixel, 0, 0, bw, bh, area.x, area.y, area.w, area.h);
@@ -1684,7 +1761,7 @@ function paintVeil(context: CanvasRenderingContext2D, shape: Shape, style: Style
   context.save();
   context.beginPath();
   if (style.dimTarget === "outside") {
-    context.rect(0, 0, canvas.width, canvas.height);
+    context.rect(0, 0, imageW, imageH);
     traceShape(context, shape.tool === "ellipse" ? "ellipse" : "rect", b);
     context.fillStyle = veilFill(style.dim, style.dimColor);
     context.fill("evenodd");
@@ -1703,8 +1780,8 @@ function paintMark(context: CanvasRenderingContext2D, shape: Shape, style: Style
     const b = inflate(boundsOf(shape, style), Math.max(2, style.width) + 2);
     const sx = Math.max(0, Math.floor(b.x));
     const sy = Math.max(0, Math.floor(b.y));
-    const ex = Math.min(canvas.width, Math.ceil(b.x + b.w));
-    const ey = Math.min(canvas.height, Math.ceil(b.y + b.h));
+    const ex = Math.min(imageW, Math.ceil(b.x + b.w));
+    const ey = Math.min(imageH, Math.ceil(b.y + b.h));
     const sw = ex - sx;
     const sh = ey - sy;
     const source = sw > 0 && sh > 0 ? captureScene(context, sx, sy, sw, sh) : null;
@@ -1746,8 +1823,8 @@ function paintMark(context: CanvasRenderingContext2D, shape: Shape, style: Style
   const pad = 24;
   const x = Math.max(0, Math.floor(b.x - pad));
   const y = Math.max(0, Math.floor(b.y - pad));
-  const w = Math.min(canvas.width - x, Math.ceil(b.w + pad * 2));
-  const h = Math.min(canvas.height - y, Math.ceil(b.h + pad * 2));
+  const w = Math.min(imageW - x, Math.ceil(b.w + pad * 2));
+  const h = Math.min(imageH - y, Math.ceil(b.h + pad * 2));
   if (w < 1 || h < 1) return;
   if (!layerBuffer) layerBuffer = document.createElement("canvas");
   layerBuffer.width = w; layerBuffer.height = h;
@@ -1764,34 +1841,37 @@ function paintMark(context: CanvasRenderingContext2D, shape: Shape, style: Style
   context.restore();
 }
 
-function paintRegion(region: Box | null): void {
+function paintRegion(context: CanvasRenderingContext2D, region: Box | null, scale = 1): void {
   if (!baseCanvas) return;
+  // The scene is always drawn in capture coordinates; a reduced preview canvas is scaled instead.
+  context.setTransform(1 / scale, 0, 0, 1 / scale, 0, 0);
+  paintScale = scale;
   const clip = region ? {
     x: Math.max(0, Math.floor(region.x)),
     y: Math.max(0, Math.floor(region.y)),
     w: 0, h: 0,
   } : null;
   if (clip) {
-    clip.w = Math.min(canvas.width - clip.x, Math.ceil(region!.w));
-    clip.h = Math.min(canvas.height - clip.y, Math.ceil(region!.h));
+    clip.w = Math.min(imageW - clip.x, Math.ceil(region!.w));
+    clip.h = Math.min(imageH - clip.y, Math.ceil(region!.h));
     if (clip.w < 1 || clip.h < 1) return;
   } else if (blurCache.size) {
     // Drop cached blur pixels for marks that no longer exist (deleted, cleared or undone).
     const live = new Set(shapes.map((shape) => shape.id));
     for (const id of [...blurCache.keys()]) if (!live.has(id)) forgetBlur(id);
   }
-  ctx.save();
+  context.save();
   if (clip) {
-    ctx.beginPath();
-    ctx.rect(clip.x, clip.y, clip.w, clip.h);
-    ctx.clip();
-    ctx.clearRect(clip.x, clip.y, clip.w, clip.h);
-    ctx.drawImage(baseCanvas, clip.x, clip.y, clip.w, clip.h, clip.x, clip.y, clip.w, clip.h);
+    context.beginPath();
+    context.rect(clip.x, clip.y, clip.w, clip.h);
+    context.clip();
+    context.clearRect(clip.x, clip.y, clip.w, clip.h);
+    context.drawImage(baseCanvas, clip.x, clip.y, clip.w, clip.h, clip.x, clip.y, clip.w, clip.h);
   } else {
     // A full repaint replaces every pixel in one blit; clearing first would double the read/write.
-    ctx.globalCompositeOperation = "copy";
-    ctx.drawImage(baseCanvas, 0, 0);
-    ctx.globalCompositeOperation = "source-over";
+    context.globalCompositeOperation = "copy";
+    context.drawImage(baseCanvas, 0, 0);
+    context.globalCompositeOperation = "source-over";
   }
   // Bottom to top. Each veil paints at its own depth, so a text layer above a dimmed shape is not
   // dimmed, and a blur added above a dim sees the dimmed pixels underneath it.
@@ -1803,12 +1883,12 @@ function paintRegion(region: Box | null): void {
     if (dimmed) {
       const outside = style.dimTarget === "outside";
       if (!outside && !inClip) continue;
-      paintVeil(ctx, shape, style);
+      paintVeil(context, shape, style);
       if (!inClip) continue;
     } else if (!inClip) continue;
-    paintMark(ctx, shape, style);
+    paintMark(context, shape, style);
   }
-  ctx.restore();
+  context.restore();
   updateOverlay();
 }
 /*
@@ -1850,7 +1930,7 @@ function rebuildDimMask(preview: DimPreview): void {
   const b = boxOf(preview.shape.start, preview.shape.end);
   mctx.beginPath();
   if (style.dimTarget === "outside") {
-    mctx.rect(0, 0, canvas.width, canvas.height);
+    mctx.rect(0, 0, imageW, imageH);
     traceShape(mctx, preview.shape.tool === "ellipse" ? "ellipse" : "rect", b);
     mctx.fillStyle = style.dimColor;
     mctx.fill("evenodd");
@@ -1875,8 +1955,8 @@ function startDimPreview(shape: Shape): void {
   el.height = height;
   const ctx = el.getContext("2d");
   if (!below || !above || !mask || !ctx) return;
-  const scaleX = width / Math.max(1, canvas.width);
-  const scaleY = height / Math.max(1, canvas.height);
+  const scaleX = width / Math.max(1, imageW);
+  const scaleY = height / Math.max(1, imageH);
   const index = shapes.indexOf(shape);
   const bctx = below.ctx;
   bctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
@@ -1938,7 +2018,7 @@ function render(): void {
   dirty = null;
   fullDirty = false;
   previewTrail = null;
-  paintRegion(null);
+  paintRegion(ctx, null, previewScale);
 }
 function scheduleRender(region: Box | null): void {
   if (region) dirty = union(dirty, region);
@@ -1946,8 +2026,8 @@ function scheduleRender(region: Box | null): void {
   if (renderFrame) return;
   renderFrame = requestAnimationFrame(() => {
     renderFrame = 0;
-    if (fullDirty) { fullDirty = false; dirty = null; paintRegion(null); return; }
-    if (dirty) { const next = dirty; dirty = null; paintRegion(next); }
+    if (fullDirty) { fullDirty = false; dirty = null; paintRegion(ctx, null, previewScale); return; }
+    if (dirty) { const next = dirty; dirty = null; paintRegion(ctx, next, previewScale); }
   });
 }
 /**
@@ -1992,13 +2072,13 @@ function updateOverlay(): void {
   sizeLabel.hidden = !showLabel;
   const b = bounds(shape);
   const px = (n: number, size: number): string => `${((n / Math.max(1, size)) * 100).toFixed(4)}%`;
-  frame.style.left = px(b.x, canvas.width);
-  frame.style.top = px(b.y, canvas.height);
-  frame.style.width = px(Math.max(1, b.w), canvas.width);
-  frame.style.height = px(Math.max(1, b.h), canvas.height);
+  frame.style.left = px(b.x, imageW);
+  frame.style.top = px(b.y, imageH);
+  frame.style.width = px(Math.max(1, b.w), imageW);
+  frame.style.height = px(Math.max(1, b.h), imageH);
   sizeLabel.textContent = `${Math.round(b.w)} × ${Math.round(b.h)}`;
-  const scaleX = canvas.clientWidth / Math.max(1, canvas.width);
-  const scaleY = canvas.clientHeight / Math.max(1, canvas.height);
+  const scaleX = canvas.clientWidth / Math.max(1, imageW);
+  const scaleY = canvas.clientHeight / Math.max(1, imageH);
   const cx = (b.x + b.w / 2) * scaleX;
   const cy = (b.y + b.h) * scaleY;
   sizeLabel.style.left = `${Math.max(30, Math.min(canvas.clientWidth - 30, cx))}px`;
@@ -2011,15 +2091,15 @@ function fitScale(): number {
   if (!baseImage) return 1;
   const availableW = Math.max(120, stage.clientWidth - 48);
   const availableH = Math.max(120, stage.clientHeight - 48);
-  return clamp(Math.min(availableW / canvas.width, availableH / canvas.height, 1), ZOOM_MIN, 1);
+  return clamp(Math.min(availableW / imageW, availableH / imageH, 1), ZOOM_MIN, 1);
 }
 function applyZoom(next: number): void {
   // A preview is sized and scaled for the previous zoom, so a zoom starts from the exact frame.
   stopBlurPreview();
   viewScale = clamp(next, ZOOM_MIN, ZOOM_MAX);
   if (baseImage) {
-    canvas.style.width = `${Math.max(1, Math.round(canvas.width * viewScale))}px`;
-    canvas.style.height = `${Math.max(1, Math.round(canvas.height * viewScale))}px`;
+    canvas.style.width = `${Math.max(1, Math.round(imageW * viewScale))}px`;
+    canvas.style.height = `${Math.max(1, Math.round(imageH * viewScale))}px`;
   }
   zoomOut.disabled = viewScale <= ZOOM_MIN + 0.0001;
   zoomIn.disabled = viewScale >= ZOOM_MAX - 0.0001;
@@ -2064,7 +2144,7 @@ function drawRulers(): void {
     rctx.font = "700 8px Inter, sans-serif";
     rctx.textBaseline = "top";
     const length = horizontal ? w : h;
-    const image = horizontal ? canvas.width : canvas.height;
+    const image = horizontal ? imageW : imageH;
     for (let value = 0; value <= image; value += step) {
       const at = Math.round((value / Math.max(1, image)) * length) + 0.5;
       if (at < 0 || at > length) continue;
@@ -2081,8 +2161,8 @@ function drawRulers(): void {
 }
 /** Guide values of everything a snap can land on: the capture edges and centre, and every mark. */
 function snapTargets(ignore: ReadonlySet<number>): { xs: number[]; ys: number[] } {
-  const xs = [0, canvas.width / 2, canvas.width];
-  const ys = [0, canvas.height / 2, canvas.height];
+  const xs = [0, imageW / 2, imageW];
+  const ys = [0, imageH / 2, imageH];
   for (const shape of shapes) {
     if (!shape.visible || ignore.has(shape.id)) continue;
     const b = bounds(shape);
@@ -2105,8 +2185,8 @@ function showGuides(x: number | null, y: number | null): void {
   snapGuides.hidden = x === null && y === null;
   guideV.hidden = x === null;
   guideH.hidden = y === null;
-  if (x !== null) guideV.style.left = `${(x / Math.max(1, canvas.width)) * 100}%`;
-  if (y !== null) guideH.style.top = `${(y / Math.max(1, canvas.height)) * 100}%`;
+  if (x !== null) guideV.style.left = `${(x / Math.max(1, imageW)) * 100}%`;
+  if (y !== null) guideH.style.top = `${(y / Math.max(1, imageH)) * 100}%`;
 }
 function hideGuides(): void { snapGuides.hidden = true; }
 function ignoreOf(...ids: number[]): ReadonlySet<number> { return new Set(ids); }
@@ -2201,8 +2281,16 @@ function onPointerDown(event: PointerEvent): void {
   const merge = mergeStrokes && (tool === "pen" || tool === "highlight" || tool === "eraser")
     && last !== undefined && last.tool === shape.tool && last.visible && !last.locked
     && selected.size === 0 && JSON.stringify(last.style) === JSON.stringify(shape.style);
-  if (!merge) shapes.push(shape);
   const drawing = merge ? last! : shape;
+  if (merge) {
+    // The merged layer holds several strokes; the cut keeps the new stroke's first point from being
+    // joined by a line to the last point of the stroke before it.
+    if (drawing.kind === "path" && drawing.points.length > 0) {
+      drawing.cuts = [...(drawing.cuts ?? []), drawing.points.length];
+    }
+  } else {
+    shapes.push(shape);
+  }
   const original = snapshot();
   redoBefore = [...redoStack];
   gesture = { type: "draw", shape: drawing, original, pushed: false };
@@ -2592,7 +2680,12 @@ function sampleColor(event: PointerEvent): void {
   const at = toCanvasPoint(event);
   let data: Uint8ClampedArray;
   try {
-    data = ctx.getImageData(clamp(Math.floor(at.x), 0, canvas.width - 1), clamp(Math.floor(at.y), 0, canvas.height - 1), 1, 1).data;
+    // The canvas may be smaller than the capture, so the pixel is read in canvas coordinates.
+    data = ctx.getImageData(
+      clamp(Math.floor(at.x / previewScale), 0, canvas.width - 1),
+      clamp(Math.floor(at.y / previewScale), 0, canvas.height - 1),
+      1, 1,
+    ).data;
   } catch {
     pickingColor = false;
     eyedrop.setAttribute("aria-pressed", "false");
@@ -2635,58 +2728,95 @@ function clearAll(): void {
   setStatus("Cleared annotations");
 }
 
-async function closeSoon(delay = 2000): Promise<void> {
-  await new Promise<void>((resolve) => setTimeout(resolve, delay));
+/**
+ * Counts down to closing the editor. Only an untouched editor is closed: a click or a key cancels
+ * the countdown for good, and the checkbox is read again at zero, so the tab never vanishes before
+ * "Keep editor open" can be ticked.
+ */
+const closeTimer = closeCountdown({
+  tick: (seconds) => {
+    closeIn.textContent = `· Closing in ${seconds} s`;
+  },
+  stay: () => {
+    closeIn.textContent = "";
+  },
+  keepOpen: () => keepOpen.checked,
+});
+
+/** Starts counting down to closing the editor, unless the user asked to keep it open. */
+function closeWhenDone(): void {
   if (keepOpen.checked) return;
-  try {
-    const tab = await chrome.tabs.getCurrent();
-    if (typeof tab?.id === "number") await chrome.tabs.remove(tab.id);
-  } catch { /* already closed */ }
+  closeTimer.start();
+}
+
+/** The file format and quality for the editor's own save. */
+function exportTarget(): { format: ImageFormat; mime: string; quality: number } {
+  const format: ImageFormat = exportChoices && exportFormat === "jpeg" ? "jpeg" : "png";
+  return { format, mime: format === "jpeg" ? "image/jpeg" : "image/png", quality: exportQualityValue };
+}
+
+/** The primary action: Copy when "Copy only" is set, otherwise Save. */
+function primaryAction(): void {
+  if (copyOnlyAction) copyImage();
+  else save();
+}
+
+/** Flattens the marks and copies the picture as PNG, the only image type the clipboard takes. */
+function copyImage(): void {
+  if (!baseImage || !pending || saveBtn.disabled) return;
+  flushRender();
+  saveBtn.disabled = true;
+  setStatus("Copying…");
+  exportSurface().toBlob((result) => {
+    saveBtn.disabled = false;
+    if (!result) { setStatus("Could not copy the image", "error"); return; }
+    navigator.clipboard
+      .write([new ClipboardItem({ "image/png": result })])
+      .then(() => { setStatus("Copied to the clipboard", "done"); closeWhenDone(); })
+      .catch(() => setStatus("The browser blocked copying. Save instead.", "error"));
+  }, "image/png");
 }
 
 function save(): void {
   if (!baseImage || !pending || saveBtn.disabled) return;
   flushRender();
   saveBtn.disabled = true;
-  setStatus("Saving…");
-  canvas.toBlob((result) => {
+  const target = exportTarget();
+  setStatus(target.format === "jpeg" ? "Saving JPEG…" : "Saving…");
+  // Always the full capture: a reduced preview is a working aid, never the saved picture.
+  exportSurface().toBlob((result) => {
     if (!result) { saveBtn.disabled = false; setStatus("Could not save the image", "error"); return; }
-    const url = URL.createObjectURL(result);
-    const filename = safeDownloadName(pending!.filename.replace(/\.(png|jpe?g)$/i, "") + "-annotated.png");
-    let done = false;
-    let downloadId: number | null = null;
-    const finish = (ok: boolean): void => {
-      if (done) return;
-      done = true;
-      chrome.downloads.onChanged.removeListener(onChange);
-      URL.revokeObjectURL(url);
+    // The name keeps the chosen folder and format; a stored path is re-sanitised before use.
+    const base = pending!.filename.replace(/\.(png|jpe?g)$/i, "") + "-annotated";
+    const filename = safeDownloadPath(`${base}.${target.format === "jpeg" ? "jpg" : "png"}`);
+    void saveBlob(result, filename).then((outcome) => {
       saveBtn.disabled = false;
-      if (ok) { setStatus("Saved to Downloads", "done"); void closeSoon(2000); }
+      if (outcome === "complete") { setStatus("Saved to Downloads", "done"); closeWhenDone(); }
       else setStatus("Download failed", "error");
-    };
-    const onChange = (delta: chrome.downloads.DownloadDelta): void => {
-      const state = delta.state as { current?: string } | undefined;
-      if (downloadId === null || delta.id !== downloadId) return;
-      if (state?.current === "complete") finish(true);
-      if (state?.current === "interrupted") finish(false);
-    };
-    try {
-      chrome.downloads.onChanged.addListener(onChange);
-      void chrome.downloads.download({ url, filename, conflictAction: "uniquify", saveAs: false })
-        .then((id) => {
-          downloadId = id;
-          // Completion can land before download() resolves and the id is known; check once now.
-          return chrome.downloads.search({ id }).then(([item]) => {
-            if (item?.state === "complete") finish(true);
-            else if (item?.state === "interrupted") finish(false);
-          });
-        })
-        .catch(() => finish(false));
-    } catch {
-      finish(false);
-    }
-    setTimeout(() => finish(false), 60000);
-  }, "image/png");
+    });
+  }, target.mime, target.format === "jpeg" ? target.quality / 100 : undefined);
+}
+
+/** Shows the export choice only when the setting is on, and Copy for "Copy only". */
+async function initExportChoice(): Promise<void> {
+  let prefs: Record<string, unknown> = {};
+  try { prefs = await readPrefs(); } catch { /* defaults */ }
+  const clipboard = prefs["copyToClipboard"] === true;
+  exportChoices = clipboard && prefs["editorFormatChoice"] === true;
+  copyOnlyAction = clipboard && prefs["copyOnly"] === true;
+  exportFormat = prefs["format"] === "jpeg" ? "jpeg" : "png";
+  const quality = Number(prefs["quality"]);
+  exportQualityValue = Number.isFinite(quality) ? Math.min(100, Math.max(30, Math.round(quality))) : 92;
+  mastExport.hidden = !exportChoices;
+  exportFormatSelect.value = exportFormat;
+  exportQuality.value = String(exportQualityValue);
+  exportQuality.hidden = exportFormat !== "jpeg";
+  if (copyOnlyAction) {
+    const label = saveBtn.querySelector("span");
+    if (label) label.textContent = "Copy";
+    saveBtn.setAttribute("aria-label", "Copy the annotated image to the clipboard");
+    saveBtn.title = "Copy (Enter)";
+  }
 }
 
 async function readPrefs(): Promise<Record<string, unknown>> {
@@ -2694,30 +2824,110 @@ async function readPrefs(): Promise<Record<string, unknown>> {
   const prefs = stored["prefs"] as Record<string, unknown> | undefined;
   return prefs && typeof prefs === "object" ? prefs : {};
 }
-async function initMotion(): Promise<void> {
-  let prefs: Record<string, unknown> = {};
-  try { prefs = await readPrefs(); } catch { /* defaults */ }
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  document.documentElement.dataset.motion = prefs["motion"] !== false && !reduced ? "on" : "off";
+/* ---------- preview resolution ---------- */
+
+/** The editor's own key: its preview choice never touches the popup's prefs. */
+const PREVIEW_KEY = "editorPreview";
+/** The menu wording, in the order `PREVIEW_CHOICES` lists them. */
+const PREVIEW_LABEL: Record<PreviewChoice, string> = {
+  full: "Full", half: "1/2", third: "1/3", quarter: "1/4", custom: "Custom…",
+};
+
+/** Sizes the on-screen canvas for the current preview scale, then lets the view follow it. */
+function applySurface(): void {
+  if (!baseImage || !imageW || !imageH) return;
+  canvas.width = Math.max(1, Math.ceil(imageW / previewScale));
+  canvas.height = Math.max(1, Math.ceil(imageH / previewScale));
+  // Resizing resets the context, so the capture-to-canvas scale is applied on every surface change.
+  ctx.setTransform(1 / previewScale, 0, 0, 1 / previewScale, 0, 0);
+  applyZoom(viewScale);
+  renderDims();
+}
+
+/** The footer size line: the capture size, and the preview reduction while one is on. */
+function renderDims(): void {
+  dims.textContent = `${imageW} × ${imageH} px${previewScale > 1 ? ` · ${previewSummary(previewSetting)}` : ""}`;
+}
+
+/**
+ * Changes the preview resolution. The capture and every mark stay as they are; only the on-screen
+ * canvas is rebuilt, so this costs one repaint. Save and Copy always render at full size.
+ */
+function setPreviewScale(scale: number, setting: PreviewSetting): void {
+  previewScale = clamp(scale, 1, 8);
+  previewSetting = setting;
+  syncPreviewControls();
+  if (!baseImage) return;
+  stopBlurPreview();
+  stopDimPreview();
+  // Cached blur pixels were filtered at the old scale, so they cannot be drawn at the new one.
+  clearBlurCache();
+  applySurface();
+  render();
+}
+
+/** The full capture, for Save and Copy, even while the preview is reduced. */
+function exportSurface(): HTMLCanvasElement {
+  if (previewScale === 1) return canvas;
+  const out = document.createElement("canvas");
+  out.width = imageW;
+  out.height = imageH;
+  const octx = out.getContext("2d");
+  if (!octx) return canvas;
+  paintRegion(octx, null, 1);
+  return out;
+}
+
+function syncPreviewControls(): void {
+  previewChoiceText.textContent = PREVIEW_LABEL[previewSetting.choice];
+  previewPercent.hidden = previewSetting.choice !== "custom";
+  previewPercent.value = String(clampPercent(previewSetting.percent));
+  previewBtn.title = previewScale === 1
+    ? "Full resolution: the editor paints every pixel of the capture"
+    : `The editor paints at ${Math.round(100 / previewScale)}% of the capture; Save and Copy still write ${imageW} × ${imageH} px`;
+  for (const row of previewList.querySelectorAll<HTMLElement>("[data-preview]")) {
+    row.setAttribute("aria-selected", String(row.dataset.preview === previewSetting.choice));
+  }
+}
+
+/** Reads the saved choice. A value this extension did not write falls back to full resolution. */
+async function loadPreview(): Promise<void> {
+  try {
+    const stored = await chrome.storage.local.get(PREVIEW_KEY);
+    previewSetting = parsePreviewSetting(stored[PREVIEW_KEY]);
+  } catch {
+    previewSetting = DEFAULT_PREVIEW;
+  }
+  previewScale = previewScaleFor(previewSetting);
+}
+
+function onPreviewChange(): void {
+  const setting = parsePreviewSetting({ choice: previewSetting.choice, percent: previewPercent.value });
+  setPreviewScale(previewScaleFor(setting), setting);
+  void chrome.storage.local.set({ [PREVIEW_KEY]: setting }).catch(() => undefined);
+  if (!baseImage) return;
+  setStatus(previewScale === 1
+    ? "Full-resolution preview"
+    : `${previewSummary(setting)} · Save still writes ${imageW} × ${imageH} px`);
 }
 
 function drawBase(): void {
   if (!baseImage) return;
-  canvas.width = baseImage.naturalWidth;
-  canvas.height = baseImage.naturalHeight;
+  imageW = baseImage.naturalWidth;
+  imageH = baseImage.naturalHeight;
   baseCanvas = document.createElement("canvas");
-  baseCanvas.width = canvas.width;
-  baseCanvas.height = canvas.height;
+  baseCanvas.width = imageW;
+  baseCanvas.height = imageH;
   const bctx = baseCanvas.getContext("2d");
   if (bctx) bctx.drawImage(baseImage, 0, 0);
   pixel = document.createElement("canvas");
   layerBuffer = document.createElement("canvas");
-  dims.textContent = `${canvas.width} × ${canvas.height} px`;
+  applySurface();
 }
 
 /** Marks at 3 px are invisible on a 2×/4K capture. Scale the remembered defaults once on load. */
 function scaleDefaults(): void {
-  contentScale = clamp(Math.max(canvas.width, canvas.height) / 1600, 1, 4);
+  contentScale = clamp(Math.max(imageW, imageH) / 1600, 1, 4);
   const factor = contentScale;
   if (factor <= 1.01) return;
   for (const t of TOOLS) {
@@ -3118,7 +3328,6 @@ const fontPreviewObserver = new IntersectionObserver((entries) => {
     fontPreviewObserver.unobserve(entry.target);
   }
 }, { root: fontPanel, rootMargin: "180px 0px" });
-let fontOpen = false;
 function renderFontOptions(query = ""): void {
   const needle = query.trim().toLowerCase();
   const current = fieldValue("fontFamily");
@@ -3131,6 +3340,7 @@ function renderFontOptions(query = ""): void {
     row.className = "dd-option";
     row.setAttribute("role", "option");
     row.dataset.font = choice.id;
+    row.id = `font-option-${index}`;
     row.style.setProperty("--i", String(index++));
     row.setAttribute("aria-selected", String(current !== MIXED && current === choice.id));
     // The family name stays in the UI face so every row is readable; a fixed-width "Aa" carries
@@ -3171,11 +3381,7 @@ function renderFontOptions(query = ""): void {
       previewFont(choice.id);
     });
     row.addEventListener("pointerleave", endFontPreview);
-    row.addEventListener("click", () => {
-      endFontPreview();
-      applyStyleField("fontFamily", choice.id);
-      closeFontMenu();
-    });
+    row.addEventListener("click", () => chooseFontRow(row));
     fontOptions.append(row);
   }
   if (!fontOptions.childElementCount) {
@@ -3287,26 +3493,133 @@ function placeMenu(trigger: HTMLElement, panel: HTMLElement, maxHeight: number):
     panel.style.top = `${Math.round(box.bottom + gap)}px`;
   }
 }
+/**
+ * One dropdown: a trigger, its panel, and the open flag. Blend, Font and Preview were opened and
+ * closed by three copies of the same statements (close the others, unhide, place, flag, animate, and
+ * later hide), so that sequence lives here once. Each menu keeps only what it does itself.
+ */
+interface Dropdown {
+  btn: HTMLButtonElement;
+  panel: HTMLElement;
+  /** The element that holds the option rows; its rows are what the keyboard moves through. */
+  list: HTMLElement;
+  maxHeight: number;
+  /** How long the panel's close animation runs before it is hidden. */
+  hideDelay: number;
+  open: boolean;
+  /** Runs on close, before the panel animates away. */
+  onClose?: () => void;
+}
+const dropdowns: Dropdown[] = [];
+function openDropdown(menu: Dropdown): void {
+  if (menu.open) return;
+  for (const other of dropdowns) closeDropdown(other);
+  menu.open = true;
+  menu.panel.hidden = false;
+  placeMenu(menu.btn, menu.panel, menu.maxHeight);
+  menu.btn.setAttribute("aria-expanded", "true");
+  requestAnimationFrame(() => { if (menu.open) menu.panel.classList.add("is-open"); });
+}
+function closeDropdown(menu: Dropdown): void {
+  if (!menu.open) return;
+  menu.open = false;
+  menu.onClose?.();
+  menu.panel.classList.remove("is-open");
+  menu.btn.setAttribute("aria-expanded", "false");
+  menu.btn.removeAttribute("aria-activedescendant");
+  const { panel } = menu;
+  window.setTimeout(() => { if (!menu.open) panel.hidden = true; }, menu.hideDelay);
+}
+
+const blendMenu: Dropdown = { btn: blendBtn, panel: blendList, list: blendList, maxHeight: 280, hideDelay: 260, open: false, onClose: endBlendPreview };
+const fontMenu: Dropdown = { btn: fontBtn, panel: fontPanel, list: fontOptions, maxHeight: 330, hideDelay: 280, open: false, onClose: endFontPreview };
+const previewMenu: Dropdown = { btn: previewBtn, panel: previewList, list: previewList, maxHeight: 220, hideDelay: 260, open: false };
+dropdowns.push(blendMenu, fontMenu, previewMenu);
+
+/** Every row a menu can offer the keyboard, in visual order. */
+const dropdownRows = (menu: Dropdown): HTMLElement[] => [...menu.list.querySelectorAll<HTMLElement>(".dd-option")];
+const activeRow = (menu: Dropdown): HTMLElement | null => menu.list.querySelector<HTMLElement>(".dd-option.is-active");
+/** Moves the hover rail and names the row for a screen reader; focus stays on the trigger. */
+function highlightRow(menu: Dropdown, row: HTMLElement | null): void {
+  setActiveOption(menu.list, row);
+  if (row?.id) menu.btn.setAttribute("aria-activedescendant", row.id);
+  else menu.btn.removeAttribute("aria-activedescendant");
+}
+/** Moves the highlight by a step, or to the first or last row, and returns the row it landed on. */
+function moveHighlight(menu: Dropdown, to: number | "first" | "last"): HTMLElement | null {
+  const rows = dropdownRows(menu);
+  if (!rows.length) return null;
+  const index = rows.indexOf(activeRow(menu) ?? rows[0]!);
+  const next = to === "first" ? 0 : to === "last" ? rows.length - 1 : clamp(index + to, 0, rows.length - 1);
+  const row = rows[next] ?? rows[0]!;
+  highlightRow(menu, row);
+  return row;
+}
+
+interface MenuKeys {
+  /** Opens the menu when an arrow is pressed on its closed trigger. */
+  open: () => void;
+  /** Applies the highlighted row. */
+  choose: (row: HTMLElement) => void;
+  /** Previews the highlighted row, the way hover does. */
+  peek?: (row: HTMLElement) => void;
+  /** Steps a closed trigger's value, as the select the Preview menu replaced did. */
+  step?: (delta: number) => void;
+}
+/**
+ * Keyboard for a menu that behaves like a listbox: Up/Down move the highlight (or open a closed
+ * trigger), Home/End jump to the ends, Enter applies and Escape closes without applying. Focus stays
+ * on the trigger, which carries `aria-activedescendant` so the highlight is announced.
+ */
+function menuKey(event: KeyboardEvent, menu: Dropdown, keys: MenuKeys): void {
+  const key = event.key;
+  if (key === "ArrowDown" || key === "ArrowUp") {
+    event.preventDefault();
+    const delta = key === "ArrowDown" ? 1 : -1;
+    if (!menu.open) {
+      if (keys.step) keys.step(delta);
+      else keys.open();
+      return;
+    }
+    const row = moveHighlight(menu, delta);
+    if (row) keys.peek?.(row);
+    return;
+  }
+  if (!menu.open) return;
+  if (key === "Home" || key === "End") {
+    event.preventDefault();
+    const row = moveHighlight(menu, key === "Home" ? "first" : "last");
+    if (row) keys.peek?.(row);
+  } else if (key === "Enter") {
+    event.preventDefault();
+    const row = activeRow(menu);
+    if (row) keys.choose(row);
+  } else if (key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closeDropdown(menu);
+    menu.btn.focus();
+  }
+}
+
+function chooseFontRow(row: HTMLElement): void {
+  const id = row.dataset.font;
+  if (!id) return;
+  endFontPreview();
+  applyStyleField("fontFamily", id);
+  closeFontMenu();
+}
 function openFontMenu(): void {
-  if (fontOpen) return;
-  closeBlend();
-  fontOpen = true;
+  if (fontMenu.open) return;
+  openDropdown(fontMenu);
   renderFontOptions(fontSearch.value);
+  highlightRow(fontMenu, activeRow(fontMenu) ?? fontOptions.querySelector<HTMLElement>(".dd-option"));
   setFontSample();
-  fontPanel.hidden = false;
-  placeMenu(fontBtn, fontPanel, 330);
-  fontBtn.setAttribute("aria-expanded", "true");
-  requestAnimationFrame(() => { if (fontOpen) fontPanel.classList.add("is-open"); });
   requestAnimationFrame(() => fontSearch.focus({ preventScroll: true }));
   if (!fontsScanned) void scanLocalFonts();
 }
 function closeFontMenu(): void {
-  if (!fontOpen) return;
-  fontOpen = false;
-  endFontPreview();
-  fontPanel.classList.remove("is-open");
-  fontBtn.setAttribute("aria-expanded", "false");
-  window.setTimeout(() => { if (!fontOpen) fontPanel.hidden = true; }, 280);
+  closeDropdown(fontMenu);
 }
 
 /** Hovering a blend row previews the mode on the selected marks, whichever tool drew them. */
@@ -3331,40 +3644,79 @@ function buildBlendList(): void {
       const li = document.createElement("li");
       li.className = "dd-option";
       li.textContent = BLEND_LABEL[mode]; li.dataset.blend = mode;
+      li.id = `blend-option-${mode}`;
       li.style.setProperty("--i", String(index++));
       li.setAttribute("role", "option");
       li.addEventListener("pointerenter", () => { setActiveOption(blendList, li); previewBlend(mode); });
       li.addEventListener("pointerleave", endBlendPreview);
-      li.addEventListener("click", () => { endBlendPreview(); applyStyleField("blend", mode); closeBlend(); });
+      li.addEventListener("click", () => chooseBlend(mode));
       blendList.append(li);
     }
   }
 }
-/** Open and close animate the same way the popup's dropdowns do, so every menu matches. */
-let blendOpen = false;
+function chooseBlend(mode: Style["blend"]): void {
+  endBlendPreview();
+  applyStyleField("blend", mode);
+  closeBlend();
+}
 function openBlend(): void {
-  closeFontMenu();
-  blendOpen = true;
-  blendList.hidden = false;
+  openDropdown(blendMenu);
   const current = String(fieldValue("blend"));
-  setActiveOption(blendList, blendList.querySelector<HTMLElement>(`.dd-option[data-blend="${current}"]`)
+  highlightRow(blendMenu, blendList.querySelector<HTMLElement>(`.dd-option[data-blend="${current}"]`)
     ?? blendList.querySelector<HTMLElement>(".dd-option"));
-  placeMenu(blendBtn, blendList, 280);
-  blendBtn.setAttribute("aria-expanded", "true");
-  requestAnimationFrame(() => { if (blendOpen) blendList.classList.add("is-open"); });
 }
 function closeBlend(): void {
-  if (!blendOpen) return;
-  blendOpen = false;
-  endBlendPreview();
-  blendList.classList.remove("is-open");
-  blendBtn.setAttribute("aria-expanded", "false");
-  window.setTimeout(() => { if (!blendOpen) blendList.hidden = true; }, 260);
+  closeDropdown(blendMenu);
 }
+
+/** The footer's Preview menu: the same panel, hover rail and open animation as Blend and Font. */
+function buildPreviewList(): void {
+  previewList.replaceChildren();
+  let index = 0;
+  for (const choice of PREVIEW_CHOICES) {
+    const row = document.createElement("li");
+    row.className = "dd-option";
+    row.textContent = PREVIEW_LABEL[choice];
+    row.dataset.preview = choice;
+    row.id = `preview-option-${choice}`;
+    row.style.setProperty("--i", String(index++));
+    row.setAttribute("role", "option");
+    row.addEventListener("pointerenter", () => setActiveOption(previewList, row));
+    row.addEventListener("click", () => choosePreview(choice));
+    previewList.append(row);
+  }
+}
+/**
+ * Applies a choice. Custom leaves nothing to do but type, so the caret moves to the percentage
+ * field: the footer's Preview button is the only way into that field.
+ */
+function choosePreview(choice: PreviewChoice): void {
+  previewSetting = { ...previewSetting, choice };
+  closePreview();
+  onPreviewChange();
+  if (choice === "custom") {
+    previewPercent.focus();
+    previewPercent.select();
+  }
+}
+/** Steps the applied choice, the way arrow keys moved the select this menu replaced. */
+function stepPreview(delta: number): void {
+  const index = PREVIEW_CHOICES.indexOf(previewSetting.choice);
+  const next = PREVIEW_CHOICES[clamp(index + delta, 0, PREVIEW_CHOICES.length - 1)];
+  if (next && next !== previewSetting.choice) choosePreview(next);
+}
+function openPreview(): void {
+  openDropdown(previewMenu);
+  highlightRow(previewMenu, previewList.querySelector<HTMLElement>(`.dd-option[data-preview="${previewSetting.choice}"]`)
+    ?? previewList.querySelector<HTMLElement>(".dd-option"));
+}
+function closePreview(): void {
+  closeDropdown(previewMenu);
+}
+
 /** Keep an open menu beside its trigger when the window or the inspector scrolls. */
 function placeOpenMenus(): void {
-  if (blendOpen) placeMenu(blendBtn, blendList, 280);
-  if (fontOpen) placeMenu(fontBtn, fontPanel, 330);
+  for (const menu of dropdowns) if (menu.open) placeMenu(menu.btn, menu.panel, menu.maxHeight);
 }
 
 function setFill(input: HTMLInputElement): void {
@@ -3791,11 +4143,16 @@ function wire(): void {
     if (/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(v)) { rememberColor(v); applyStyleField("dimColor", v); }
     else { setStatus("Enter a hex dim colour such as #14100c", "error"); syncInspector(); }
   });
-  fontBtn.addEventListener("click", () => { if (fontOpen) closeFontMenu(); else openFontMenu(); });
+  fontBtn.addEventListener("click", () => { if (fontMenu.open) closeFontMenu(); else openFontMenu(); });
   fontSearch.addEventListener("input", () => renderFontOptions(fontSearch.value));
-  fontSearch.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeFontMenu(); fontBtn.focus(); }
-  });
+  // The font menu puts the caret in its search field, so the list keys live there and on the button.
+  const fontKeys: MenuKeys = {
+    open: openFontMenu,
+    choose: chooseFontRow,
+    peek: (row) => { const id = row.dataset.font; if (id) previewFont(id); },
+  };
+  fontBtn.addEventListener("keydown", (event) => menuKey(event, fontMenu, fontKeys));
+  fontSearch.addEventListener("keydown", (event) => menuKey(event, fontMenu, fontKeys));
   bindSlider(widthRange, "width", (v) => v);
   bindSlider(opacity, "opacity", (v) => v / 100);
   bindSlider(dimRange, "dim", (v) => v / 100);
@@ -3827,17 +4184,24 @@ function wire(): void {
     if (guidesOn) drawRulers();
     void chrome.storage.local.set({ annotateGuides: guidesOn }).catch(() => undefined);
   });
-  blendBtn.addEventListener("click", () => { if (blendOpen) closeBlend(); else openBlend(); });
+  blendBtn.addEventListener("click", () => { if (blendMenu.open) closeBlend(); else openBlend(); });
+  blendBtn.addEventListener("keydown", (event) => menuKey(event, blendMenu, {
+    open: openBlend,
+    choose: (row) => { const mode = row.dataset.blend as Blend | undefined; if (mode) chooseBlend(mode); },
+    peek: (row) => { const mode = row.dataset.blend as Blend | undefined; if (mode) previewBlend(mode); },
+  }));
   window.addEventListener("resize", placeOpenMenus);
   document.addEventListener("scroll", (event) => {
     const target = event.target;
-    if (target instanceof Node && (fontPanel.contains(target) || blendList.contains(target))) return;
+    // Scrolling inside an open menu moves its own rows, not the menu.
+    if (target instanceof Node && dropdowns.some((menu) => menu.panel.contains(target))) return;
     placeOpenMenus();
   }, true);
   document.addEventListener("pointerdown", (e) => {
     const target = e.target as HTMLElement;
-    if (blendOpen && !target.closest("#blend-btn") && !target.closest("#blend-list")) closeBlend();
-    if (fontOpen && !target.closest("#font-btn") && !target.closest("#font-panel")) closeFontMenu();
+    for (const menu of dropdowns) {
+      if (menu.open && !menu.btn.contains(target) && !menu.panel.contains(target)) closeDropdown(menu);
+    }
   });
 
   presetSave.addEventListener("click", savePreset);
@@ -3850,7 +4214,23 @@ function wire(): void {
   undoBtn.addEventListener("click", undo);
   redoBtn.addEventListener("click", redo);
   clearBtn.addEventListener("click", clearAll);
-  saveBtn.addEventListener("click", save);
+  saveBtn.addEventListener("click", primaryAction);
+  previewBtn.addEventListener("click", () => { if (previewMenu.open) closePreview(); else openPreview(); });
+  // Preview keeps the select's stepping on a closed trigger; the open list behaves like a listbox.
+  previewBtn.addEventListener("keydown", (event) => menuKey(event, previewMenu, {
+    open: openPreview,
+    step: stepPreview,
+    choose: (row) => { const choice = row.dataset.preview as PreviewChoice | undefined; if (choice) choosePreview(choice); },
+  }));
+  previewPercent.addEventListener("change", onPreviewChange);
+  exportFormatSelect.addEventListener("change", () => {
+    exportFormat = exportFormatSelect.value === "jpeg" ? "jpeg" : "png";
+    exportQuality.hidden = exportFormat !== "jpeg";
+  });
+  exportQuality.addEventListener("input", () => {
+    const value = Number(exportQuality.value);
+    exportQualityValue = Number.isFinite(value) ? Math.min(100, Math.max(30, Math.round(value))) : 92;
+  });
   layerUp.addEventListener("click", () => layerOp("up"));
   layerDown.addEventListener("click", () => layerOp("down"));
   layerDup.addEventListener("click", () => layerOp("dup"));
@@ -3914,16 +4294,11 @@ function wire(): void {
   stage.addEventListener("pointercancel", endPan);
   stage.addEventListener("auxclick", (event) => { if (event.button === 1) event.preventDefault(); });
 
-  let resizeFrame = 0;
-  window.addEventListener("resize", () => {
-    if (resizeFrame) return;
-    resizeFrame = requestAnimationFrame(() => {
-      resizeFrame = 0;
-      // A preview is sized for the old stage; the new size shows the exact committed frame.
-      stopBlurPreview();
-      if (zoomMode === "fit") fitView(); else { updateOverlay(); drawRulers(); }
-      placeToolThumb(false);
-    });
+  onResize(() => {
+    // A preview is sized for the old stage; the new size shows the exact committed frame.
+    stopBlurPreview();
+    if (zoomMode === "fit") fitView(); else { updateOverlay(); drawRulers(); }
+    placeToolThumb(false);
   });
 
   document.addEventListener("keydown", (event) => {
@@ -3948,7 +4323,9 @@ function wire(): void {
     }
     if ((event.ctrlKey || event.metaKey) && key === "y") { event.preventDefault(); redo(); return; }
     if (event.key === "Escape") {
-      cancelTx(); closeBlend(); closeFontMenu(); pickingColor = false;
+      cancelTx();
+      for (const menu of dropdowns) closeDropdown(menu);
+      pickingColor = false;
       eyedrop.setAttribute("aria-pressed", "false");
       setTool("select"); selectOnly(null);
       if (interactive) (target as HTMLElement).blur();
@@ -3960,7 +4337,7 @@ function wire(): void {
       if (!selected.size) return;
       event.preventDefault(); layerOp("del"); return;
     }
-    if (event.key === "Enter") { event.preventDefault(); save(); return; }
+    if (event.key === "Enter") { event.preventDefault(); primaryAction(); return; }
     if (!event.ctrlKey && !event.metaKey && key === "0") { event.preventDefault(); fitView(); return; }
     if (!event.ctrlKey && !event.metaKey && (key === "+" || key === "=")) { event.preventDefault(); zoomAt(ZOOM_STEP); return; }
     if (!event.ctrlKey && !event.metaKey && key === "-") { event.preventDefault(); zoomAt(1 / ZOOM_STEP); return; }
@@ -4058,8 +4435,8 @@ function setTool(next: Tool): void {
 }
 
 async function init(): Promise<void> {
-  buildSegments(); buildBlendList();
-  for (const range of [widthRange, opacity, dimRange, headSize, fontSize, shadowX, shadowY, shadowBlur, shadowOpacity]) enhanceRange(range);
+  buildSegments(); buildBlendList(); buildPreviewList();
+  for (const range of [widthRange, opacity, dimRange, headSize, fontSize, shadowX, shadowY, shadowBlur, shadowOpacity, exportQuality]) enhanceRange(range);
   hydrateButtons(document);
   for (const b of [layerUp, layerDown, layerDup, layerDel, layerAll, layerNone, layerInvert, eyedrop]) hydrateButton(b);
   setTool("select");
@@ -4086,7 +4463,8 @@ async function init(): Promise<void> {
   mergeStrokesBox.checked = mergeStrokes;
   guidesBox.checked = guidesOn;
   app.dataset.guides = guidesOn ? "on" : "off";
-  await initMotion();
+  await applyMotionPreference();
+  await initExportChoice();
 
   let image: PendingImage | null = null;
   try { image = await readPendingImage("annotate"); } catch { image = null; }
@@ -4106,6 +4484,7 @@ async function init(): Promise<void> {
       img.src = imageUrl!;
     });
     baseImage = img;
+    await loadPreview();
     drawBase();
     scaleDefaults();
     fitView();
@@ -4115,7 +4494,7 @@ async function init(): Promise<void> {
     renderLayers();
     render();
     setStatus("Ready");
-    console.info(`Spectra Capture: annotation editor ready (${canvas.width} × ${canvas.height} px).`);
+    console.info(`Spectra Capture: annotation editor ready (${imageW} × ${imageH} px).`);
   } catch {
     setStatus("Could not open the image", "error");
     undoBtn.disabled = true; redoBtn.disabled = true; clearBtn.disabled = true; saveBtn.disabled = true;

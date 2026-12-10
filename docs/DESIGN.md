@@ -44,22 +44,38 @@ so it reads as highlighted. The generic selection tints were too pale. No transf
 tracking blurred labels, so it was removed from the motion layer entirely.
 
 1. **Size** — preset, width and height with the swap button, aspect ratio, and a viewfinder. The
-   preset list has a Display group with a dynamic **Monitor** entry (the screen resolution detected
+   preset list has a Display group with a dynamic    **Monitor** entry (the screen resolution detected
    from `window.screen` on open, at 1×) alongside Devices, Resolutions and saved sizes. Because it is
    an ordinary `SizePreset`, selection, syncing, density gating and validation need no special cases.
+   The width and height fields also take Up/Down steps of 1 px (Shift 10), PageUp/PageDown of 100 and
+   Home/End at the limits; focusing a field selects its value, and a pasted `1920x1080` or
+   `1920x1080@2` fills both fields and the density in one step.
    The viewfinder is a framed card with its own hard shadow and a clear gap above the footer separator,
    so it reads as a distinct preview rather than blending into the capture area.
-2. **Output** — visible or full page, area or element, density, format, JPEG quality, a receipt with
-   the exact output, and the settings buttons.
-3. **Settings** — delay, hide sticky elements, **Ask where to save**, clipboard copy,
-   annotate, **Save notifications** and **Picker timeout**. All are the same styled `tool-row`
-   checkboxes. The save prompt and notifications are on by default (both read by the worker); the
+2. **Output** — visible or full page, area or element, density, format, JPEG quality, **Element
+   padding**, Load lazy images, a receipt with the exact output, and the settings buttons. The padding
+   select is 0–32 px in 1 px steps, and the worker re-validates it to 0–64 before the overlay uses it.
+3. **Settings** — three short groups behind their own 32 px sub-tab strip (**Capture**, **Files**,
+   **Keys**), so no option has to be found by scrolling one long page. Each group scrolls on its own
+   only when it is genuinely long. Capture holds the delay, hide sticky elements with an indented
+   **After the first screen** switch, **Ask where to save**, clipboard copy with indented **Copy only**
+   and **Choose the format in the editor** switches, annotate, **Save notifications** and **Picker
+   timeout**; Files holds the naming style, **Start with**, **Save in a folder** and the live preview;
+   Keys holds the shortcuts list and its button. All are the same styled `tool-row`.
+   A sub-option lives in a `tool-group` whose `tool-sub` collapses from `1fr` to `0fr`
+   (`grid-template-rows`, 0.42 s `--ease`) while the parent switch is off, and unfolds when it is on;
+   the sub-row keeps a vermilion tick on a quiet ink rail. A sub-option is kept when its parent is
+   off, but it is disabled and only *applied* when the parent is on, so a preference is never silently
+   ignored. **Start with** is never disabled: typing in it selects **My own start**, so the field always
+   means something. The save prompt and notifications are on by default (both read by the worker); the
    picker timeout is off by default. A stored `false` is the only way to turn the save prompt off, so
    preferences written before the field existed keep asking.
    Picker motion is derived from the main Motion switch (and reduced motion); the injected highlight
    uses the same fixed light palette on every page.
 4. **Console** — every step and problem in plain words, with Copy and Clear. The number on its tab
-   counts warnings and errors.
+   counts warnings and errors, and a line repeated within 3 s is folded into one row with a `×N` chip
+   (the copy shows `(×N)` too), so a stuck step cannot bury the line that explains a problem. The
+   console log layout belongs to this page (`#page-4 .log`); it was wrongly declared for `#page-3`.
 
 The masthead keeps only the wordmark and the HELP action, hard right. An earlier status plate was
 tried in the middle but read as clutter in a tool this small, so the space is deliberately left
@@ -72,7 +88,15 @@ problems go to the Console.
 
 `annotate.html` opens as a focused tab when **Annotate before saving** is on. Marks are small shape
 objects (path, line, box or text with geometry and a shared `Style`), not full-canvas snapshots, so
-undo/redo is cheap even for 8K captures.
+undo/redo is cheap even for 8K captures. Saving uses the chosen export format; when **Choose the
+format in the editor** is on, PNG or JPEG and a JPEG quality are picked in the header, while **Copy
+only** turns the primary button into **Copy**, writes the system clipboard and no file, and always
+re-encodes to PNG.
+
+The Settings page's **file name** group shows a live preview line, so a style, prefix or folder can be
+seen before the next capture rather than discovered after it. The **keyboard shortcuts** list is built
+from `chrome.commands.getAll()` and each row is a current key; the list never claims a key the browser
+has not registered, and a change opens the browser's own shortcut page.
 
 The right inspector has two modes, like Photoshop's Options bar vs Properties panel and Krita's
 Tool Options docker. In **tool mode** it shows the active tool's remembered options (each tool has its
@@ -196,20 +220,85 @@ image pixels, so 1:1 inspection stays accurate. The worker handoff is one single
 per slot, so large captures are not limited by the 10 MB `storage.session` quota and Annotate and Copy
 can both run.
 
+### Preview resolution
+
+The footer's **Preview** menu paints the editor at Full, 1/2, 1/3, 1/4 or a custom percentage
+(20–100%) of the capture, the way a video editor plays back at a lower resolution: every repaint
+costs that much less, so a 4K or 8K capture stays smooth on older hardware. Only the on-screen
+canvas changes size; the capture, the marks and the undo history are untouched, and the footer
+shows the reduction next to the capture size. The choice is stored under its own key,
+`editorPreview`, so the popup's prefs are never involved, and it is restored in the next editor tab.
+
+Measured on a 3840 × 2160 capture in headless Chromium with a software canvas, a full repaint took
+56–64 ms at Full, 15 ms at 1/2 and 5.5 ms at 1/4, and one drag frame of a mark covering about a
+third of the frame took 55 / 15 / 5 ms. That is about 18 frames a second at Full against 60 at 1/2,
+so the menu is the difference between a sticky and a smooth drag on a big capture.
+
+**Save and Copy always render the full image.** `exportSurface()` builds a separate canvas at the
+capture size and calls `paintRegion(octx, null, 1)` on it. `paintRegion` publishes the scale it
+paints at in `paintScale`, and the blur, pixelate and eraser sampling read that, never
+`previewScale`: reading a full-size export through the preview divisor sampled an area a quarter of
+the way from the origin and stretched it into the mark, which is exactly what the 1/4 effect check
+in `docs/TESTING.md` now pins. A cached blur also records the scale it was filtered at, so a
+full-size export cannot reuse a preview's pixels. A custom percentage is its own divisor
+(100/percent), and a stored value this extension did not write falls back to Full.
+
 ## Dropdowns
 
-Each dropdown is a button and an animated list over a hidden native `<select>`, so the select keeps
-the value. The list is a `listbox` linked by `aria-controls`, and the active option is exposed with
-`aria-activedescendant`.
+The popup's dropdowns are a button and an animated list over a hidden native `<select>`, so the
+select keeps the value. Every list is a `listbox` linked by `aria-controls` and named by the same
+`aria-labelledby` as its trigger, group titles are `presentation`, and the button carries
+`aria-activedescendant` for the highlighted option, so a screen reader names both the list and the
+row while focus stays on the trigger.
+
+Keyboard on the popup: Arrow Down/Up opens a closed trigger, and Enter or Space open it through the
+button's own click. While it is open, Up/Down move the highlight (skipping disabled rows), Home/End
+jump to the first and last rows that can be chosen, Enter or Space choose the highlighted option,
+Escape closes and returns focus to
+the trigger, and Tab closes and moves on. Choosing writes the hidden select and fires its `change`.
+
+The colour picker popover is a `dialog` named by its title, which reads the field it edits ("Shadow
+colour"). A colour well opens it with Enter or Space and focus lands on the saturation/brightness
+field. Tab then reaches the hue strip (a slider with `aria-valuenow`), the hex field, the eyedropper,
+each swatch grid, No fill, Done and Close, and Tab from the last control wraps to the
+first, so focus cannot leave the open popover. The saturation/brightness field is a `role=application`
+control, so the arrow keys reach it, and it speaks its value through a polite live region that is also
+its `aria-describedby`: "Saturation 45 percent, brightness 80 percent, colour #7a3f10". The text is set
+while the field has focus only, so a mouse drag does not fire a live-region update on every frame, and
+it clears when focus leaves. Each grid of swatches is one Tab stop: inside it the
+arrows move by one, eight (a row), or to the ends with Home/End, and focus carries the Tab stop with
+it. The arrows change the colour (Shift for a bigger
+step; Page Up/Down on the hue strip), Enter on either colour field accepts and closes, and Escape
+closes without accepting and returns focus to the well. Enter on a button stays that button's own
+key, so a swatch chooses its colour and Close cancels.
+
+The annotation editor has no native select: its three menus (Blend, Font, Preview) are a
+`Dropdown` record — button, panel, the element that lists the rows, a max height and a close delay —
+registered in one `dropdowns` array. `openDropdown()` closes the others, unhides, places, sets
+`aria-expanded` and adds the `is-open` class on the next frame; `closeDropdown()` clears the flag,
+runs the menu's own close hook, removes the class, clears `aria-activedescendant` and hides the
+panel after its delay. Click-away, scrolling and Escape loop over that array, so the three menus
+share one behaviour instead of three copies of it, and each keeps only its own part: the blend and
+font hover previews, the font list and search, the preview highlight.
 
 The panel, group labels, options and dealt-in reveal live in one shared `ui/dropdown.css`, loaded by
-both the popup and the annotation editor. The annotation editor's Blend and Font menus reuse their
+both the popup and the annotation editor. The annotation editor's three menus reuse their
 own ids and triggers but the same panel and option rules — an indigo-bordered trigger with a turning
 chevron, a clip reveal, options dealt in one by one, a hover rail with a vermilion marker, and an
 active row in the accent ink. Every menu in the extension therefore opens and highlights the same
-way, and there is one place to change that language. The editor's two menus are portalled to the
+way, and there is one place to change that language. The editor's three menus are portalled to the
 page body and positioned against the viewport, so the scrolling inspector cannot clip them and a
 later control cannot paint over an open list; a closing menu also stops taking pointer events.
+
+Mouse: a click opens or closes the list, a click on an item chooses it, clicking outside closes it,
+scrolling inside the list scrolls only the list, and hovering only highlights and previews.
+
+Keyboard, identical for all three editor menus: **Up/Down** move the highlight, or open a closed Blend or
+Font trigger (Preview steps the applied choice instead, the way the select it replaced did),
+**Home/End** jump to the first and last option, **Enter** applies the highlighted one, and
+**Escape** closes without applying and puts focus back on the trigger. The font menu puts the caret
+in its search field, so it answers the same keys there. Moving the highlight runs the same preview
+as hover, and a row is only applied on Enter or a click.
 
 The Font menu adds a search field and a larger sample line; each row keeps its name in the UI face
 and carries a measured "Aa" sample in its own family, scaled down when a display or script face
@@ -224,10 +313,7 @@ painted since the last full repaint, so hovering a wide face after a narrow one,
 slider up and back down, cannot leave the earlier frame around the mark. The BLEND menu previews the
 same way for every tool that offers it.
 
-Mouse: a click opens or closes the list; a click on an item chooses it; clicking outside closes it;
-wheel scrolling never closes it; hovering only highlights. Keyboard: arrows move, Home/End jump,
-Enter or Space choose, Escape or Tab close; Arrow Down/Up opens a closed list. The list scrolls
-only itself and follows its button on resize or scroll.
+The list scrolls only itself and follows its button on resize or scroll.
 
 ## Capture behaviour and zoom
 
@@ -354,8 +440,19 @@ vermilion 5.08:1 (the tightest measured), ink on paper 15.3:1, ink on washi 14.0
 paper 10.2:1. The palette has not been swept with an automated contrast checker, so unmeasured
 pairs may be tighter. `prefers-contrast: more` strengthens hairlines and secondary text.
 
-There are no keyboard shortcuts for opening the popup or starting a capture; they were removed in
-0.5.2 because they were unreliable.
+The popup itself has no shortcut. Five capture commands are declared in the manifest (four since
+0.8.1, plus the visible-area key in 0.8.2) and start the same validated job without opening it.
+Chrome suggests a key for at most four of them, so Capture with the chosen mode ships unbound and
+reads Not set until it is bound; only the browser's own shortcut page can rebind a key. The area
+command suggests Alt+Shift+A on macOS and Linux and Alt+Shift+D on Windows, where Windows claims A
+and Chrome silently drops the suggestion. A shortcut never opens the Save As dialog — with no
+popup there is nothing to answer it and the job would wait for good — so it saves straight to
+Downloads and reports with a notification.
+The helper tabs (copy, annotate) close only after a visible 8 s countdown, which any click or key
+cancels, so nothing vanishes before its "keep open" switch can be reached. The countdown is
+wall-clock time rather than a count of timer ticks: a hidden tab's timers are throttled and a frozen
+tab's fire not at all, so counting ticks would leave a helper tab in the background open for good.
+A tab left there therefore closes on time, and a frozen one the moment it is looked at again.
 
 ## What was removed
 

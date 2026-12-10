@@ -7,8 +7,7 @@
  *
  * Without CHROME_PATH the test is skipped (exit code 0).
  */
-import { mkdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runCapture, type CaptureEnv } from "../../../src/capture/capture-controller";
 import { readImageInfo } from "../../../src/capture/image-validation";
@@ -16,7 +15,7 @@ import { applyViewport, clearViewport } from "../../../src/capture/viewport-emul
 import { decodeBase64 } from "../../../src/shared/base64";
 import { CaptureError } from "../../../src/shared/errors";
 import type { CaptureOptions } from "../../../src/shared/types";
-import { DevToolsTransport, launchBrowser, openPage } from "./devtools";
+import { DevToolsTransport, clearProfile, launchBrowser, openPage, serveFolder, tempProfile } from "./devtools";
 
 const binary = process.env.CHROME_PATH;
 if (!binary) {
@@ -25,19 +24,10 @@ if (!binary) {
 }
 
 const FIXTURES = join(import.meta.dir, "../fixtures");
-const OUT = join(process.env.TMPDIR ?? process.env.TEMP ?? tmpdir(), "spectra-e2e");
-await rm(OUT, { recursive: true, force: true });
+const OUT = tempProfile("protocol");
 await mkdir(OUT, { recursive: true });
 
-const server = Bun.serve({
-  port: 0,
-  async fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (path.includes("..")) return new Response("not found", { status: 404 });
-    const file = Bun.file(join(FIXTURES, path === "/" ? "normal-page.html" : path));
-    return (await file.exists()) ? new Response(file) : new Response("not found", { status: 404 });
-  },
-});
+const server = serveFolder(FIXTURES, "/normal-page.html");
 const base = `http://127.0.0.1:${server.port}`;
 
 const port = 9400 + Math.floor(Math.random() * 300);
@@ -75,7 +65,9 @@ function options(over: Partial<CaptureOptions>): CaptureOptions {
     width: 1440, height: 900, dpr: 1, mode: "viewport", format: "png",
     quality: 92, warmUp: false, confirmLarge: false,
     delay: 0, hideFixed: false, saveAs: false,
-    copyToClipboard: false, annotate: false, ...over,
+    copyToClipboard: false, annotate: false,
+    copyOnly: false, editorFormatChoice: false, hideFixedAfterFirstScreen: false,
+    padding: 0, filenameStyle: "size", filePrefix: "", folder: "", ...over,
   };
 }
 
@@ -141,6 +133,10 @@ await runCase("Full HD 1920 × 1080", "normal-page.html", { width: 1920, height:
 // --- Resolution presets: they must always pass the limits ---
 await runCase("4K UHD 3840 × 2160 at 1×", "normal-page.html", { width: 3840, height: 2160 }, { w: 3840, h: 2160 });
 await runCase("8K UHD 7680 × 4320 at 1×", "normal-page.html", { width: 7680, height: 4320 }, { w: 7680, h: 4320 });
+// Visible never creeps into the page: an 8K viewport on a 12000 px page is still one screen, and
+// must not come back as the 12000 px a full-page capture of that page gives.
+await runCase("8K UHD visible on a 12000 px page is one screen, not the page", "long-page.html", { width: 7680, height: 4320 }, { w: 7680, h: 4320 });
+await runCase("Full HD visible on a 12000 px page is 1920 × 1080", "long-page.html", { width: 1920, height: 1080 }, { w: 1920, h: 1080 });
 
 // --- Full page ---
 await runCase("Full page, long page 1440 × 900 at 1× = 1440 × 12000", "long-page.html", { width: 1440, height: 900, mode: "fullpage" }, { w: 1440, h: 12000 });
@@ -190,9 +186,10 @@ for (const r of rows) {
 }
 const failed = rows.filter((r) => !r.pass).length;
 console.log("─".repeat(96));
-console.log(`${rows.length - failed} passed, ${failed} failed. Output files: ${OUT}`);
+console.log(`${rows.length - failed} passed, ${failed} failed.`);
 
 browserHandle.browser.close();
 browserHandle.stop();
 server.stop();
+await clearProfile(OUT);
 process.exit(failed === 0 ? 0 : 1);

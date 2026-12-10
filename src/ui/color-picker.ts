@@ -32,6 +32,9 @@ const SWATCHES = [
 
 const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value));
 
+/** Swatch grids are eight wide, so Down and Up move by eight. */
+const GRID_COLUMNS = 8;
+
 interface Rgba { r: number; g: number; b: number; alpha: string }
 
 function parseHex(raw: string): Rgba | null {
@@ -88,6 +91,7 @@ export class ColorPicker {
   private readonly titleEl: HTMLElement;
   private readonly sv: HTMLElement;
   private readonly svDot: HTMLElement;
+  private readonly svValue: HTMLElement;
   private readonly hue: HTMLElement;
   private readonly hueDot: HTMLElement;
   private readonly chip: HTMLElement;
@@ -114,15 +118,17 @@ export class ColorPicker {
     this.el.className = "color-pop";
     this.el.hidden = true;
     this.el.setAttribute("role", "dialog");
-    this.el.setAttribute("aria-label", "Colour picker");
+    // Named by the title span, which shows the field ("Stroke colour", "Shadow colour").
+    this.el.setAttribute("aria-labelledby", "color-pop-title");
     this.el.innerHTML = `
       <div class="color-pop__head">
-        <span class="color-pop__title"></span>
+        <span class="color-pop__title" id="color-pop-title"></span>
         <button type="button" class="color-pop__close" aria-label="Close colour picker">×</button>
       </div>
-      <div class="color-pop__sv" tabindex="0" role="application" aria-label="Saturation and brightness">
+      <div class="color-pop__sv" tabindex="0" role="application" aria-label="Saturation and brightness" aria-describedby="color-pop-sv-value">
         <i class="color-pop__sv-dot" aria-hidden="true"></i>
       </div>
+      <p class="sr-only" id="color-pop-sv-value" aria-live="polite" aria-atomic="true"></p>
       <div class="color-pop__hue" tabindex="0" role="slider" aria-label="Hue" aria-valuemin="0" aria-valuemax="360">
         <i class="color-pop__hue-dot" aria-hidden="true"></i>
       </div>
@@ -146,6 +152,7 @@ export class ColorPicker {
     this.titleEl = this.el.querySelector(".color-pop__title")!;
     this.sv = this.el.querySelector(".color-pop__sv")!;
     this.svDot = this.el.querySelector(".color-pop__sv-dot")!;
+    this.svValue = this.el.querySelector("#color-pop-sv-value")!;
     this.hue = this.el.querySelector(".color-pop__hue")!;
     this.hueDot = this.el.querySelector(".color-pop__hue-dot")!;
     this.chip = this.el.querySelector(".color-pop__chip")!;
@@ -224,6 +231,16 @@ export class ColorPicker {
     if (emit) this.options.preview(this.currentHex());
   }
 
+  /**
+   * Speaks the colour the saturation/brightness field holds. Only while the field has focus, so a
+   * mouse drag does not fire a live-region update on every frame.
+   */
+  private speakSv(): void {
+    this.svValue.textContent = document.activeElement === this.sv
+      ? `Saturation ${Math.round(this.sat * 100)} percent, brightness ${Math.round(this.val * 100)} percent, colour ${this.currentHex()}`
+      : "";
+  }
+
   private paint(): void {
     const hex = this.currentHex();
     this.sv.style.setProperty("--hue", String(Math.round(this.hueValue)));
@@ -231,6 +248,7 @@ export class ColorPicker {
     this.svDot.style.top = `${(1 - this.val) * 100}%`;
     this.svDot.style.background = hex;
     this.hueDot.style.left = `${(this.hueValue / 360) * 100}%`;
+    this.speakSv();
     this.hue.setAttribute("aria-valuenow", String(Math.round(this.hueValue)));
     this.hue.setAttribute("aria-valuetext", `${Math.round(this.hueValue)} degrees`);
     this.chip.style.background = this.none
@@ -249,6 +267,7 @@ export class ColorPicker {
   private buildSwatches(): void {
     this.swatchGrid.replaceChildren();
     for (const color of SWATCHES) this.swatchGrid.append(this.swatchButton(color, "Colour"));
+    this.resetStops(this.swatchGrid);
   }
 
   private buildRecent(): void {
@@ -257,6 +276,39 @@ export class ColorPicker {
     for (const color of list) this.recentRow.append(this.swatchButton(color, "Recent colour"));
     this.recentLabel.hidden = list.length === 0;
     this.recentRow.hidden = list.length === 0;
+    this.resetStops(this.recentRow);
+  }
+
+  /** The grid's first swatch is its Tab stop until the user moves inside it. */
+  private resetStops(grid: HTMLElement): void {
+    for (const button of grid.querySelectorAll<HTMLElement>(".color-pop__swatch")) button.tabIndex = -1;
+    const first = grid.querySelector<HTMLElement>(".color-pop__swatch");
+    if (first) first.tabIndex = 0;
+  }
+
+  /** One Tab stop per grid; the arrows move between swatches and focus moves the Tab stop. */
+  private gridKeys(grid: HTMLElement): void {
+    const buttons = (): HTMLButtonElement[] => Array.from(grid.querySelectorAll<HTMLButtonElement>(".color-pop__swatch"));
+    grid.addEventListener("focusin", (event) => {
+      for (const button of buttons()) button.tabIndex = button === event.target ? 0 : -1;
+    });
+    grid.addEventListener("keydown", (event) => {
+      const list = buttons();
+      const index = list.indexOf(document.activeElement as HTMLButtonElement);
+      if (index < 0) return;
+      const step = event.key === "ArrowLeft" ? -1
+        : event.key === "ArrowRight" ? 1
+        : event.key === "ArrowUp" ? -GRID_COLUMNS
+        : event.key === "ArrowDown" ? GRID_COLUMNS
+        : event.key === "Home" ? -index
+        : event.key === "End" ? list.length - 1 - index
+        : null;
+      if (step === null) return;
+      const next = list[clamp(index + step, 0, list.length - 1)];
+      if (!next) return;
+      event.preventDefault();
+      next.focus();
+    });
   }
 
   private swatchButton(color: string, kind: string): HTMLButtonElement {
@@ -284,10 +336,16 @@ export class ColorPicker {
       this.options.eyedrop();
     });
 
+    for (const grid of [this.swatchGrid, this.recentRow]) this.gridKeys(grid);
+
     this.hexInput.addEventListener("change", () => this.commitHex());
     this.hexInput.addEventListener("keydown", (event) => {
       if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); this.commitHex(); }
     });
+
+    // Entering the field announces the colour it holds, before any key moves it.
+    this.sv.addEventListener("focus", () => { this.paint(); });
+    this.sv.addEventListener("blur", () => { this.svValue.textContent = ""; });
 
     this.sv.addEventListener("pointerdown", (event) => this.startDrag("sv", event));
     this.hue.addEventListener("pointerdown", (event) => this.startDrag("hue", event));
@@ -411,6 +469,12 @@ export class ColorPicker {
     this.close(true);
   };
 
+  /** The popover's focusable controls, in tab order. Hidden ones drop out. */
+  private focusables(): HTMLElement[] {
+    const nodes = this.el.querySelectorAll<HTMLElement>("button, input, [tabindex='0']");
+    return Array.from(nodes).filter((node) => node.tabIndex >= 0 && !node.hidden && !(node as HTMLButtonElement).disabled && node.getClientRects().length > 0);
+  }
+
   private readonly onKey = (event: KeyboardEvent): void => {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -418,7 +482,27 @@ export class ColorPicker {
       this.close(false);
       return;
     }
-    if (event.key === "Enter" && !this.hexInput.matches(":focus")) {
+    if (event.key === "Tab") {
+      // Keep focus in the dialog: the last control wraps to the first and the first to the last.
+      const list = this.focusables();
+      const first = list[0];
+      const last = list[list.length - 1];
+      if (!first || !last) return;
+      const active = document.activeElement;
+      if (!this.el.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      } else if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+      }
+      return;
+    }
+    // Enter accepts only from the two colour fields. On a button it belongs to that button.
+    if (event.key === "Enter" && (document.activeElement === this.sv || document.activeElement === this.hue)) {
       event.preventDefault();
       event.stopPropagation();
       this.close(true);

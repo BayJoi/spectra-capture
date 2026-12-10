@@ -118,6 +118,19 @@
               <label class="check"><input id="warm-up" type="checkbox" /><span data-i18n="ui.scrollOnce"></span></label>
               <label class="check"><input id="motion" type="checkbox" /><span data-i18n="ui.motion"></span></label>
             </div>
+            <div class="padding-row">
+              <span class="flabel" id="l-padding" data-i18n="ui.paddingLabel"></span>
+              <select id="padding" class="dd-source" aria-labelledby="l-padding">
+                <option value="0">0 px</option>
+                <option value="4">4 px</option>
+                <option value="8">8 px</option>
+                <option value="12">12 px</option>
+                <option value="16">16 px</option>
+                <option value="24">24 px</option>
+                <option value="32">32 px</option>
+              </select>
+            </div>
+            <p class="hint" data-i18n="ui.paddingHint"></p>
           </div>
 
           <div class="group">
@@ -130,29 +143,76 @@
           </div>
         </section>
 
-        <!-- Page 3: settings (capture tools) -->
+        <!-- Page 3: settings, in three short groups so nothing needs a long scroll -->
         <section class="page" id="page-3" role="tabpanel" aria-labelledby="tab-3">
-          <p class="tools-intro" data-i18n="ui.toolsIntro"></p>
-
-          <div class="group">
-            <span class="label" id="l-delay" data-i18n="ui.delayLabel"></span>
-            <select id="delay" class="dd-source" aria-labelledby="l-delay">
-              <option value="0" data-i18n="ui.delayNone"></option>
-              <option value="3">3 s</option>
-              <option value="5">5 s</option>
-              <option value="10">10 s</option>
-            </select>
+          <div class="sub-tabs" id="settings-tabs" role="tablist" data-i18n-aria="ui.setGroupsLabel">
+            <span class="sub-bar" aria-hidden="true"></span>
+            <button type="button" role="tab" class="sub-tab" id="set-tab-1" aria-selected="true" aria-controls="set-panel-1" data-i18n="ui.setCapture"></button>
+            <button type="button" role="tab" class="sub-tab" id="set-tab-2" aria-selected="false" aria-controls="set-panel-2" tabindex="-1" data-i18n="ui.setFiles"></button>
+            <button type="button" role="tab" class="sub-tab" id="set-tab-3" aria-selected="false" aria-controls="set-panel-3" tabindex="-1" data-i18n="ui.setKeys"></button>
           </div>
 
-          <div class="group">
-            <span class="label" data-i18n="ui.optionsTitle"></span>
-            <div class="tool-list">
-              <label class="tool-row"><input id="hide-fixed" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.hideFixed"></b></span></label>
-              <label class="tool-row"><input id="save-as" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.saveAs"></b><small data-i18n="ui.saveAsHint"></small></span></label>
-              <label class="tool-row"><input id="copy-clipboard" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.clipboard"></b><small data-i18n="ui.clipboardHint"></small></span></label>
-              <label class="tool-row"><input id="annotate" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.annotate"></b><small data-i18n="ui.annotateHint"></small></span></label>
-              <label class="tool-row"><input id="notifications" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.notifications"></b><small data-i18n="ui.notificationsHint"></small></span></label>
-              <label class="tool-row"><input id="pick-timeout" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.pickTimeout"></b><small data-i18n="ui.pickTimeoutHint"></small></span></label>
+          <div class="sub-pages">
+            <div class="sub-page is-active" id="set-panel-1" role="tabpanel" aria-labelledby="set-tab-1">
+              <p class="tools-intro" data-i18n="ui.toolsIntro"></p>
+
+              <div class="group">
+                <span class="label" id="l-delay" data-i18n="ui.delayLabel"></span>
+                <select id="delay" class="dd-source" aria-labelledby="l-delay">
+                  <option value="0" data-i18n="ui.delayNone"></option>
+                  <option value="3">3 s</option>
+                  <option value="5">5 s</option>
+                  <option value="10">10 s</option>
+                </select>
+              </div>
+
+              <div class="group">
+                <span class="label" data-i18n="ui.optionsTitle"></span>
+                <div class="tool-list">
+                  <div class="tool-group">
+                    <label class="tool-row"><input id="hide-fixed" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.hideFixed"></b></span></label>
+                    <div class="tool-sub"><div class="tool-sub-inner">
+                      <label class="tool-row sub"><input id="hide-fixed-after" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.hideFixedAfter"></b><small data-i18n="ui.hideFixedAfterHint"></small></span></label>
+                    </div></div>
+                  </div>
+                  <label class="tool-row"><input id="save-as" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.saveAs"></b><small data-i18n="ui.saveAsHint"></small></span></label>
+                  <div class="tool-group">
+                    <label class="tool-row"><input id="copy-clipboard" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.clipboard"></b><small data-i18n="ui.clipboardHint"></small></span></label>
+                    <div class="tool-sub"><div class="tool-sub-inner">
+                      <label class="tool-row sub"><input id="copy-only" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.copyOnly"></b><small data-i18n="ui.copyOnlyHint"></small></span></label>
+                      <label class="tool-row sub"><input id="editor-format" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.editorFormat"></b><small data-i18n="ui.editorFormatHint"></small></span></label>
+                    </div></div>
+                  </div>
+                  <label class="tool-row"><input id="annotate" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.annotate"></b><small data-i18n="ui.annotateHint"></small></span></label>
+                  <label class="tool-row"><input id="notifications" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.notifications"></b><small data-i18n="ui.notificationsHint"></small></span></label>
+                  <label class="tool-row"><input id="pick-timeout" type="checkbox" /><span class="tool-copy"><b data-i18n="ui.pickTimeout"></b><small data-i18n="ui.pickTimeoutHint"></small></span></label>
+                </div>
+              </div>
+            </div>
+
+            <div class="sub-page" id="set-panel-2" role="tabpanel" aria-labelledby="set-tab-2">
+              <div class="group">
+                <span class="label" data-i18n="ui.nameTitle"></span>
+                <div class="field">
+                  <span class="flabel" id="l-name-style" data-i18n="ui.nameStyle"></span>
+                  <select id="name-style" class="dd-source" aria-labelledby="l-name-style"></select>
+                </div>
+                <label class="field"><span class="flabel" data-i18n="ui.nameStart"></span><input id="name-prefix" type="text" maxlength="32" autocomplete="off" spellcheck="false" placeholder="spectra" aria-describedby="name-start-hint" /></label>
+                <p class="hint" id="name-start-hint" data-i18n="ui.nameStartHint"></p>
+                <label class="check folder-check"><input id="folder-on" type="checkbox" /><span data-i18n="ui.folderOn"></span></label>
+                <label class="field"><span class="flabel" data-i18n="ui.folderLabel"></span><input id="folder" type="text" maxlength="40" autocomplete="off" spellcheck="false" value="Spectra" /></label>
+                <p class="hint" id="name-preview" aria-live="polite"></p>
+              </div>
+            </div>
+
+            <div class="sub-page" id="set-panel-3" role="tabpanel" aria-labelledby="set-tab-3">
+              <div class="group">
+                <span class="label" data-i18n="ui.shortcutsTitle"></span>
+                <p class="hint" data-i18n="ui.shortcutsHint"></p>
+                <ul class="shortcut-list" id="shortcut-list"></ul>
+                <div class="btn-row"><button type="button" class="ghost" id="shortcuts-open" data-i18n="ui.shortcutsOpen"></button></div>
+                <p class="hint" id="shortcuts-note" hidden></p>
+              </div>
             </div>
           </div>
         </section>

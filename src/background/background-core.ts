@@ -16,11 +16,16 @@ export interface BackgroundConfig {
   recover?: (job: JobState) => Promise<void>;
 }
 
+/** Starts a capture without a popup message, for example from a keyboard shortcut. */
+export interface BackgroundController {
+  start(options: unknown, tab?: TargetTab): Promise<StartResponse>;
+}
+
 /**
  * Platform-independent background behaviour: one job at a time, a job record in storage,
  * a console log, recovery after a restart, and the popup message handler.
  */
-export function createBackground(config: BackgroundConfig): void {
+export function createBackground(config: BackgroundConfig): BackgroundController {
   const { session, env } = config;
   const log = env.log ?? createLogger(createSessionLogSink(session));
   let activeJobId: string | null = null;
@@ -120,4 +125,5 @@ export function createBackground(config: BackgroundConfig): void {
   }
 
   void recoverInterruptedJob();
+  return { start: handleStart };
 }

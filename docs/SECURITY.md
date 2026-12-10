@@ -1,4 +1,4 @@
-# Security and privacy (version 0.8.0)
+# Security and privacy (version 0.8.2)
 
 ## Summary
 
@@ -7,6 +7,7 @@
 - The extension sends nothing over the network. No remote font, script, image or style is loaded.
 - No install-time all-sites access, cookies, web requests, native messaging or debugging port.
 - A source-first audit found one concrete boundary defect (an MV3 worker-unload case), now fixed; the other reviewed surfaces were not findings. Details below.
+- A keyboard shortcut starts the same validated job as the popup; it needs no permission, and the page is gated exactly as before.
 
 ## Permissions
 
@@ -19,6 +20,7 @@
 | `storage` | Settings (local) and the job/console record (session). |
 | `notifications` | Best-effort confirmation that a screenshot was saved. The permission stays declared, but the notification is only shown when the user leaves "Save notifications" on in the Settings tab; the worker reads that preference before creating it. |
 | `tabs` | Reads each tab's URL/title/favicon metadata so the target page can be identified reliably. No page content. |
+| — (`commands`) | Five keyboard shortcuts, declared in the manifest; four carry a suggested key, since Chrome allows no more. The key needs no permission; pressing it counts as a user gesture and starts the same validated job. |
 | `clipboardWrite` | Lets the copy page write the captured PNG to the system clipboard. |
 | `fontSettings` | Lists the installed font families for the annotation editor's Font menu. It reads the local font list only; no page content and no network. |
 
@@ -27,10 +29,10 @@
 | Boundary | Control |
 | --- | --- |
 | Web page → extension | None. Pages cannot send extension messages or read extension state. No `externally_connectable`, no content scripts. |
-| Popup → worker | Only `START_CAPTURE` is accepted; all options are re-validated in the worker. |
+| Popup or shortcut → worker | Only `START_CAPTURE` is accepted; all options are re-validated in the worker, including the ones a shortcut reads from storage. |
 | Worker → offscreen | Only messages with `target: "offscreen"` are handled; only extension contexts can send them. |
 | Page content → logs | Stable messages and numbers are logged; raw browser error text is URL-sanitised before display and is never used as page data. |
-| Page content → file name | Built only from validated integers, fixed enums and a timestamp; title and URL are never used. |
+| Page content → file name | Built from validated integers, fixed enums and a timestamp. The host and page title are used only when **Site and page title** is chosen, and every part, folder included, is rebuilt from `[A-Za-z0-9_-]`. |
 | Storage → settings | Preferences are rebuilt field by field; unknown keys are dropped. |
 | Capture → annotate/copy | The image is a single-use IndexedDB record on the extension origin, read once and deleted before the editor uses it. No URL, title or page content is included. |
 | User text → annotation canvas | Text, layer names and colours are drawn with Canvas `fillText`/`textContent`; no HTML, `innerHTML` or script is created from user input. |
@@ -44,11 +46,13 @@
 - **Detaching someone else's session.** We detach only sessions we attached ourselves; a browser detach clears the recorded tab.
 - **Navigation during capture.** `watchTabNavigation()` flags a new `loading` status and the job is discarded rather than saved against the wrong page.
 - **Worker restart mid-job (audit finding F1, medium, fixed).** MV3 service workers can unload mid-capture. The job records the attached tab; on the next wake `recover()` detaches the debugger for the recorded tab and marks the job `INTERRUPTED`.
-- **Oversized output.** `assessOutput()` gates before viewport work and after full-page or region measurement; >40 MP needs confirmation, >100 MP is refused. Very tall pages are captured as bounded slices and stitched locally instead of relying on one compositor capture.
+- **Oversized output.** `assessOutput()` gates before viewport work and after full-page or region measurement; >40 MP needs confirmation, >100 MP is refused. A keyboard shortcut counts as that confirmation — no popup is open to send a second press — while the hard 100 MP limit still applies to it. Very tall pages are captured as bounded slices and stitched locally instead of relying on one compositor capture.
 - **Interactive selection.** The picker is a fixed-expression overlay injected through the existing CDP session. It uses `pointer-events:none` so it cannot intercept page input, restores the cursor, and removes itself before capture — including all window listeners (the area picker's `pointerdown` handler cancels the default action, so leaving it attached would suppress text selection until refresh). A fresh debugger session takes the final image, so no CDP highlight or overlay animation can be baked in. The user can cancel with Escape; the job is cleaned up and no file is written. The only values interpolated into the expression are booleans from the user's own settings; no page data is ever read into it.
 - **Page effects are temporary.** Sticky-element changes are undone in the cleanup stack, and restored after an event-page restart via the recorded job. A capture never leaves the page altered.
 - **Corrupt or empty image.** PNG/JPEG headers are parsed and dimensions compared with the expected size (0.2% tolerance) before saving.
-- **Path traversal in filenames.** `sanitizeFilenamePart()` keeps only `[A-Za-z0-9_-]`.
+- **Path traversal in filenames or folders.** `sanitizeFilenamePart()` keeps only `[A-Za-z0-9_-]`; `sanitizeFolderName()` removes separators and control characters and strips edge dots, and `safeDownloadPath()` rebuilds a stored path segment by segment before a download. The site style adds the host and title only on request.
+- **A shortcut captures without the popup.** The same gates run: restricted pages are refused, a busy worker is reported, and a failure is explained with a notification because no Console is open. A shortcut can never bypass validation, and cannot grant itself access to a page the popup could not capture.
+- **Sticky-element hiding.** Undo is registered the moment the change is made — including between the slices of a Full page capture — so a failure or cancellation still restores the page.
 - **No local-file or extension-page access.** `isCapturableUrl()` accepts only `http:`/`https:` and refuses known extension stores before attaching. Chrome's `file://` access would require a host permission plus the user's "Allow access to file URLs" toggle, and enabling it would let CDP read arbitrary local files; both are deliberately avoided. `file://` reports `LOCAL_FILE` with localhost-server instructions, extension pages report `EXTENSION_PAGE`, and browser pages/stores report `RESTRICTED_URL`; the popup never substitutes another tab. Browser zoom is read via `chrome.tabs.getZoom`. When it is not 100%, the worker temporarily sets it to 1 for the capture and restores the original factor in its cleanup stack (even on failure); the popup's Reset zoom button is a separate, explicit user action. Zoom is never left changed by a capture.
 - **Enterprise restrictions.** Chrome 155–158 attach-time debugger policy checks were rolled back in November 2026, per external reports that were not reproduced here; the extension classifies either state into stable error codes without logging raw browser messages.
 

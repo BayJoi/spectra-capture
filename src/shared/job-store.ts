@@ -17,8 +17,20 @@ export async function writeJob(area: KeyValueArea, job: JobState): Promise<void>
   await area.set({ [JOB_KEY]: job });
 }
 
-/** Keeps the newest `max` entries. */
+/** A line repeated within this window is counted on one row instead of repeating. */
+export const LOG_REPEAT_WINDOW_MS = 3000;
+
+/**
+ * Keeps the newest `max` entries. An identical line that follows within a few seconds is folded
+ * into the previous one with a count, so a step that repeats cannot bury the line that matters.
+ */
 export function appendLogEntries(existing: LogEntry[], entry: LogEntry, max = MAX_LOG_ENTRIES): LogEntry[] {
+  const last = existing[existing.length - 1];
+  if (last && last.level === entry.level && last.message === entry.message &&
+      entry.time - last.time < LOG_REPEAT_WINDOW_MS) {
+    const merged: LogEntry = { ...last, id: entry.id, time: entry.time, count: (last.count ?? 1) + 1 };
+    return [...existing.slice(0, -1), merged];
+  }
   const next = [...existing, entry];
   return next.length > max ? next.slice(next.length - max) : next;
 }

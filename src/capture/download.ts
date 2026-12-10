@@ -1,6 +1,7 @@
 import { CaptureError } from "../shared/errors";
 import { notifySaved } from "../shared/notify";
 import type { OffscreenRequest, OffscreenResponse } from "../shared/messages";
+import { watchDownload } from "../shared/download-wait";
 
 /**
  * Sends the image to the offscreen document in chunks. Each chunk is a multiple of 4 base64
@@ -8,7 +9,6 @@ import type { OffscreenRequest, OffscreenResponse } from "../shared/messages";
  */
 export const CHUNK_CHARS = 4 * 1024 * 1024;
 const OFFSCREEN_PATH = "offscreen.html";
-const DOWNLOAD_TIMEOUT_MS = 60_000;
 
 const failed = (): CaptureError => new CaptureError("DOWNLOAD_FAILED");
 
@@ -27,35 +27,6 @@ async function ensureOffscreen(): Promise<void> {
 
 const send = <T extends OffscreenResponse>(message: OffscreenRequest): Promise<T> =>
   chrome.runtime.sendMessage<OffscreenRequest, T>(message);
-
-/** Resolves when the download completes. Also checks the current state, in case it already finished. */
-export function waitForDownload(id: number): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const finish = (error?: CaptureError): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      chrome.downloads.onChanged.removeListener(listener);
-      if (error) reject(error);
-      else resolve();
-    };
-    const listener = (delta: chrome.downloads.DownloadDelta): void => {
-      if (delta.id !== id || !delta.state) return;
-      if (delta.state.current === "complete") finish();
-      else if (delta.state.current === "interrupted") finish(failed());
-    };
-    const timer = setTimeout(() => finish(failed()), DOWNLOAD_TIMEOUT_MS);
-    chrome.downloads.onChanged.addListener(listener);
-    chrome.downloads
-      .search({ id })
-      .then(([item]) => {
-        if (item?.state === "complete") finish();
-        else if (item?.state === "interrupted") finish(failed());
-      })
-      .catch(() => undefined);
-  });
-}
 
 /** Saves the image through a blob URL in the offscreen document, then releases the blob and closes the document. */
 export async function saveImage(
@@ -81,7 +52,7 @@ export async function saveImage(
       .catch(() => {
         throw failed();
       });
-    await waitForDownload(downloadId);
+    if ((await watchDownload(downloadId)) !== "complete") throw failed();
     void notifySaved(downloadId, filename);
   } finally {
     await send({ target: "offscreen", type: "RELEASE", jobId }).catch(() => undefined);

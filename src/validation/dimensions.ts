@@ -1,5 +1,17 @@
 import { en } from "../i18n/en";
-import { DPR_OPTIONS, isDelay, isDpr, type CaptureMode, type CaptureOptions, type Dpr, type Region } from "../shared/types";
+import {
+  DPR_OPTIONS,
+  FILENAME_PREFIX_LIMIT,
+  FOLDER_LIMIT,
+  MAX_PADDING,
+  isDelay,
+  isDpr,
+  isFilenameStyle,
+  type CaptureMode,
+  type CaptureOptions,
+  type Dpr,
+  type Region,
+} from "../shared/types";
 
 /**
  * Output limits. They are enforced before and after capture rather than relying on browser caps.
@@ -97,10 +109,13 @@ export function validateCaptureOptions(input: unknown): Checked<CaptureOptions> 
   }
   const quality = parseIntStrict(r.quality ?? LIMITS.defaultQuality, LIMITS.minQuality, LIMITS.maxQuality);
   if (!quality.ok) return { ok: false, fields: ["quality"], message: fieldMessage(ui.qualityShort, quality.reason) };
+  const padding = parseIntStrict(r.padding ?? 0, 0, MAX_PADDING);
+  if (!padding.ok) return { ok: false, fields: [], message: fieldMessage(ui.paddingLabel, padding.reason) };
 
   // Only validated booleans are interpolated into the fixed CDP expression.
   const overlayMotion = r.overlayMotion !== false;
   const pickTimeout = r.pickTimeout === true;
+  const copyToClipboard = r.copyToClipboard === true;
 
   return {
     ok: true,
@@ -117,9 +132,18 @@ export function validateCaptureOptions(input: unknown): Checked<CaptureOptions> 
       confirmLarge: r.confirmLarge === true,
       delay,
       hideFixed: r.hideFixed === true,
+      hideFixedAfterFirstScreen: r.hideFixed === true && r.hideFixedAfterFirstScreen === true,
       saveAs: r.saveAs === true,
-      copyToClipboard: r.copyToClipboard === true,
+      copyToClipboard,
+      // Copy-only and the editor's format choice only mean something with clipboard copy on; on
+      // their own they would silently skip a save, so they are dropped rather than half-applied.
+      copyOnly: copyToClipboard && r.copyOnly === true,
+      editorFormatChoice: copyToClipboard && r.editorFormatChoice === true,
       annotate: r.annotate === true,
+      padding: padding.value,
+      filenameStyle: isFilenameStyle(r.filenameStyle) ? r.filenameStyle : "size",
+      filePrefix: typeof r.filePrefix === "string" ? r.filePrefix.slice(0, FILENAME_PREFIX_LIMIT) : "",
+      folder: typeof r.folder === "string" ? r.folder.slice(0, FOLDER_LIMIT) : "",
       region: isRegion(r.region) ? r.region : undefined,
     },
   };

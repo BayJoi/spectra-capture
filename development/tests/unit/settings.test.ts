@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_PREFS, PREFS_KEY, loadPrefs, resetPrefs, sanitizePrefs, savePrefs } from "../../../src/settings/settings-store";
+import {
+  DEFAULT_PREFS,
+  PREFS_KEY,
+  captureOptionsFromPrefs,
+  loadPrefs,
+  resetPrefs,
+  sanitizePrefs,
+  savePrefs,
+} from "../../../src/settings/settings-store";
 import { MAX_SAVED_SIZES } from "../../../src/settings/presets";
+import { FILENAME_PREFIX_LIMIT, FOLDER_LIMIT } from "../../../src/shared/types";
 import { MemoryArea } from "./helpers";
 
 describe("sanitizePrefs", () => {
@@ -60,6 +69,31 @@ describe("sanitizePrefs", () => {
     expect(sanitizePrefs({ pickTimeout: true }).pickTimeout).toBe(true);
   });
 
+  test("naming, the sub-options and element padding are stored and sanitised", () => {
+    const clean = sanitizePrefs({
+      filenameStyle: "site",
+      filePrefix: "x".repeat(80),
+      folder: "f".repeat(80),
+      folderOn: true,
+      padding: 12,
+      hideFixedAfterFirstScreen: true,
+      copyOnly: true,
+      editorFormatChoice: true,
+    });
+    expect(clean.filenameStyle).toBe("site");
+    expect(clean.filePrefix).toHaveLength(FILENAME_PREFIX_LIMIT);
+    expect(clean.folder).toHaveLength(FOLDER_LIMIT);
+    expect(clean).toMatchObject({
+      folderOn: true, padding: 12, hideFixedAfterFirstScreen: true, copyOnly: true, editorFormatChoice: true,
+    });
+  });
+
+  test("an unknown naming style or an out-of-range padding keeps the default", () => {
+    expect(sanitizePrefs({ filenameStyle: "hash", padding: 300 })).toMatchObject({ filenameStyle: "size", padding: 0 });
+    expect(sanitizePrefs({ padding: "8" }).padding).toBe(8);
+    expect(sanitizePrefs({}).folderOn).toBe(false);
+  });
+
   test("keeps only the newest saved sizes", () => {
     const sizes = Array.from({ length: 9 }, (_, i) => ({ width: 300 + i, height: 400, dpr: 1 }));
     expect(sanitizePrefs({ savedSizes: sizes }).savedSizes).toHaveLength(MAX_SAVED_SIZES);
@@ -67,6 +101,22 @@ describe("sanitizePrefs", () => {
 
   test("handles non-object input", () => {
     expect(sanitizePrefs(null)).toEqual(DEFAULT_PREFS);
+  });
+});
+
+describe("capture options from the saved settings", () => {
+  test("a large capture is never pre-confirmed from storage, only by the shortcut itself", () => {
+    expect(captureOptionsFromPrefs(DEFAULT_PREFS).confirmLarge).toBe(false);
+    expect(captureOptionsFromPrefs(DEFAULT_PREFS, "fullpage").confirmLarge).toBe(false);
+    expect(captureOptionsFromPrefs(DEFAULT_PREFS, "fullpage", true).confirmLarge).toBe(true);
+    expect(captureOptionsFromPrefs(DEFAULT_PREFS, "region", true).mode).toBe("region");
+  });
+
+  test("a sub-option is applied only while its parent option is on", () => {
+    const off = captureOptionsFromPrefs({ ...DEFAULT_PREFS, copyOnly: true, editorFormatChoice: true, hideFixedAfterFirstScreen: true });
+    expect(off).toMatchObject({ copyOnly: false, editorFormatChoice: false, hideFixedAfterFirstScreen: false });
+    const on = captureOptionsFromPrefs({ ...DEFAULT_PREFS, copyToClipboard: true, copyOnly: true, hideFixed: true, hideFixedAfterFirstScreen: true });
+    expect(on).toMatchObject({ copyOnly: true, hideFixedAfterFirstScreen: true });
   });
 });
 
