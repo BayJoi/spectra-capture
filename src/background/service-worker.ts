@@ -6,9 +6,12 @@ import { clearPickerArtifacts } from "../capture/effects";
 import { clearStaleHoverMarks } from "../capture/hover-state";
 import { PROTOCOL_VERSION, type CommandSender } from "../capture/debugger-session";
 import { createLogger } from "../shared/log";
+import { capsForDevice, deviceMemory } from "../shared/caps";
 import { createSessionLogSink, readJob, writeJob } from "../shared/job-store";
 import { chromeKv } from "../shared/kv";
-import { notifyFailure } from "../shared/notify";
+import { rememberPageHeight } from "../shared/page-height";
+import { notifyFailure, notifyLargeStart } from "../shared/notify";
+import { LIMITS, assessOutput } from "../validation/dimensions";
 import type { CaptureMode, JobState } from "../shared/types";
 import { DEFAULT_PREFS, captureOptionsFromPrefs, loadPrefs } from "../settings/settings-store";
 import { createBackground } from "./background-core";
@@ -26,16 +29,23 @@ const env: CaptureEnv = {
   watchNavigation: watchTabNavigation,
   setZoom: (tabId, factor) => chrome.tabs.setZoom(tabId, factor),
   saveImage,
+  rememberPageHeight: (tabId, width, height, url) => {
+    void rememberPageHeight(session, tabId, width, height, url).catch(() => undefined);
+  },
   // createBackground replaces this with the function that owns the in-memory job record.
   report: () => undefined,
   log,
   now: () => new Date(),
   timeouts: DEFAULT_TIMEOUTS,
+  // The side cap is replaced by the GPU's own answer once the debugger is attached; this RAM
+  // budget is what limits the stitched picture.
+  caps: capsForDevice(deviceMemory()),
 };
 
 const controller = createBackground({
   session,
   env,
+  keepalive: () => chrome.runtime.getPlatformInfo(),
   recover: async (job) => {
     const tabId = job.tabId;
     if (typeof tabId !== "number") return;
@@ -82,6 +92,12 @@ async function runCommand(command: string): Promise<void> {
   // asking for a second press: with no popup open the "press the button again" prompt could
   // never be answered, and the job would be left waiting for good.
   const options = captureOptionsFromPrefs(prefs, mode ?? prefs.mode, true);
+  // A large capture started by a key would otherwise run with no warning at all, because the
+  // popup is not open. One system notification carries the time-and-memory warning.
+  const estimateHeight = options.mode === "fullpage" ? LIMITS.fullPageEstimateHeight : options.height;
+  // The same budget the capture will use, so the warning and the real gate agree.
+  const assessment = assessOutput(options.width, estimateHeight, options.dpr, capsForDevice(deviceMemory()));
+  if (assessment.verdict === "confirm") await notifyLargeStart(assessment.pixels);
   // A shortcut has no popup, so the browser's modal Save As dialog would open out of nowhere and
   // hold the whole capture, its debugger session and its offscreen helper until it was answered;
   // pressing the key again only piled up more windows. A shortcut saves straight to Downloads

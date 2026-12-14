@@ -14,6 +14,11 @@ export interface BackgroundConfig {
   env: CaptureEnv;
   /** Called once at startup so a job interrupted by a worker/page restart can be cleaned up. */
   recover?: (job: JobState) => Promise<void>;
+  /**
+   * A cheap extension API call that keeps the worker alive while a job runs. A long stitched
+   * capture can outlast the worker's idle timeout, and an evicted worker loses the job mid-way.
+   */
+  keepalive?: () => Promise<unknown>;
 }
 
 /** Starts a capture without a popup message, for example from a keyboard shortcut. */
@@ -30,6 +35,12 @@ export function createBackground(config: BackgroundConfig): BackgroundController
   const log = env.log ?? createLogger(createSessionLogSink(session));
   let activeJobId: string | null = null;
   let current: JobState | null = null;
+  let keepaliveTimer: ReturnType<typeof setInterval> | undefined;
+
+  function stopKeepalive(): void {
+    if (keepaliveTimer !== undefined) clearInterval(keepaliveTimer);
+    keepaliveTimer = undefined;
+  }
   // Serialise writes just like the log sink: concurrent report() calls must not persist out of order
   // and leave a stale status in storage (which would show the wrong popup state).
   let writeQueue: Promise<void> = Promise.resolve();
@@ -51,6 +62,7 @@ export function createBackground(config: BackgroundConfig): BackgroundController
 
   function endJob(): void {
     activeJobId = null;
+    stopKeepalive();
   }
 
   async function beginJob(step: string): Promise<string | null> {
@@ -69,6 +81,10 @@ export function createBackground(config: BackgroundConfig): BackgroundController
       throw err;
     }
     log.progress(step);
+    // Every 20 s is well under the 30 s idle timeout, and each call counts as worker activity.
+    if (config.keepalive) {
+      keepaliveTimer = setInterval(() => void config.keepalive?.().catch(() => undefined), 20_000);
+    }
     return jobId;
   }
 

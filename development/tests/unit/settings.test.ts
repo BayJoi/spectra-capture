@@ -30,7 +30,7 @@ describe("sanitizePrefs", () => {
   });
 
   test("falls back to defaults for every invalid field", () => {
-    const clean = sanitizePrefs({ width: "0", height: 1e9, dpr: 4, mode: "tiles", format: "webp", quality: 5, ratio: "7:3" });
+    const clean = sanitizePrefs({ width: "0", height: 1e9, dpr: 4.2, mode: "tiles", format: "webp", quality: 5, ratio: "7:3" });
     expect(clean).toEqual(DEFAULT_PREFS);
   });
 

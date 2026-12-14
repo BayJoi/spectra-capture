@@ -3,9 +3,11 @@ import { sleep } from "../shared/async";
 import { unsupportedErrorCode } from "../shared/urls";
 import { CaptureError } from "../shared/errors";
 import { writePendingImage } from "../shared/pending-image";
+import { base64ToBlob } from "../shared/base64";
+import { capsForDevice, type Caps } from "../shared/caps";
 import type { Logger } from "../shared/log";
 import type { JobState } from "../shared/types";
-import { assessOutput, validateCaptureOptions, type OutputAssessment } from "../validation/dimensions";
+import { assessOutput, toMegapixels, validateCaptureOptions, type OutputAssessment } from "../validation/dimensions";
 import { buildFilename } from "../validation/filename";
 import { ChromiumBackend, type Captured, type Context } from "./backend";
 import type { TabWatch } from "./chrome-transport";
@@ -46,6 +48,10 @@ export interface CaptureEnv {
   log: Logger;
   now(): Date;
   timeouts?: Partial<Timeouts>;
+  /** What this machine can capture; the RAM budget comes from here. */
+  caps?: Caps;
+  /** Keeps the Full-page height this capture measured, with its page URL, width and height. */
+  rememberPageHeight?(tabId: number, width: number, height: number, url: string | undefined): void;
 }
 
 export interface CaptureResult {
@@ -54,11 +60,8 @@ export interface CaptureResult {
   height: number;
 }
 
-// URL classification lives in one place; re-exported for the existing unit tests.
-export { isCapturableUrl, isLocalOrExtensionUrl, urlProtocol } from "../shared/urls";
-
 /** The one output-size gate. Used before any browser work (viewport) and after measuring (full page). */
-function gate(assessment: OutputAssessment, confirmLarge: boolean): void {
+export function gate(assessment: OutputAssessment, confirmLarge: boolean): void {
   if (assessment.verdict === "reject") throw new CaptureError("TOO_LARGE", assessment.message);
   if (assessment.verdict === "confirm" && !confirmLarge) {
     throw new CaptureError("CONFIRM_REQUIRED", en.errors.CONFIRM_REQUIRED, { pixels: assessment.pixels });
@@ -80,9 +83,16 @@ export async function runCapture(
   if (!checked.ok) throw new CaptureError("INVALID_INPUT", checked.message);
   const opts = checked.value;
   const timeouts: Timeouts = { ...DEFAULT_TIMEOUTS, ...env.timeouts };
+  const caps = env.caps ?? capsForDevice();
 
   env.report(jobId, { status: "running", step: en.steps.checking, progress: 0 });
-  if (opts.mode === "viewport") gate(assessOutput(opts.width, opts.height, opts.dpr), opts.confirmLarge);
+  if (opts.mode === "viewport") {
+    const assessment = assessOutput(opts.width, opts.height, opts.dpr, caps);
+    if (assessment.verdict === "confirm") {
+      env.log.warn(en.logs.largeStart(String(toMegapixels(assessment.pixels))));
+    }
+    gate(assessment, opts.confirmLarge);
+  }
 
   // Prefer the tab the popup resolved in its own context. Chrome 153+ scrubs `tab.url` for
   // restricted pages under `activeTab` alone, and the worker's lastFocusedWindow can drift;
@@ -126,8 +136,10 @@ export async function runCapture(
     env,
     timeouts,
     tabId,
+    url: tab?.url,
     watch,
     cleanup,
+    caps,
   };
   const backend = new ChromiumBackend(env.transport);
 
@@ -189,7 +201,9 @@ async function openImagePage(
   page: "copy" | "annotate",
 ): Promise<void> {
   if (mime !== "image/png" && mime !== "image/jpeg") throw new Error("Unsupported image type");
-  await writePendingImage({ jobId, base64, mime, filename }, page);
+  // The debugger returns base64, so it is decoded once here; the editor then reads the bytes
+  // directly instead of decoding a third-larger string again.
+  await writePendingImage({ jobId, blob: base64ToBlob(base64, mime), mime, filename }, page);
   await chrome.tabs.create({ url: chrome.runtime.getURL(`${page}.html`) });
 }
 

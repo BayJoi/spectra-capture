@@ -1,12 +1,145 @@
-# Testing (version 0.8.2)
+# Testing (version 0.10.0)
 
 This file records what was run, what passed, and what was **not** run. A test is only called passing when it actually ran.
+
+## 0.10.0 — the limit is the machine, not a fixed number
+
+- **Unit suite: 271 tests, 23 925 expectations, 20 files, all passing** (`bun test`). New cases cover
+  the 16K size fields (16 384 accepted, 16 385 refused), a computed maximum past 16× (28.5× at
+  390 × 844, 81.5× at 200 × 200), `limitReason()` choosing the canvas or the memory budget, and a
+  refusal message that names the density that fits.
+- **Two extreme sizes measured with the real extension** (`bun run e2e:density`, cases `small` and
+  `16k`): 390 × 844 at 28.5× saved **11 115 × 24 054** (267 MP) from 12 tiles in 5.0 s, and
+  16 384 × 200 at 1× saved **16 384 × 200** in 0.7 s. Both matched their headers exactly and logged
+  no error. The 16K case is one screenshot at the side cap, so the raised CSS limit is real.
+- **The menu adjusts and explains.** The popup Behaviour test now checks that a phone viewport
+  offers a density above 16×, that the hint names the machine or canvas limit, that a density which
+  no longer fits is changed to one that does, and that the hint says it was adjusted.
+- **A large picture warns before it starts.** The popup shows a line above CAPTURE with the size, a
+  rough time and a memory note. The Behaviour test set 390 × 844 at 28.5× and read
+  "Large picture: 267.4 MP. It may take about 27 s, or up to 54 s for a detailed page. It also
+  needs much memory, and a slower computer takes longer." A normal 800 × 600 at 1× shows no line.
+  At the real 380 × 600 popup that line wrapped to **3 lines with no clipping**, and CAPTURE ended
+  at **544 px of 600**, also with the browser-zoom warning shown above it. `e2e:pw:popup` now checks
+  this layout, so a longer message cannot push the button off the popup or cut its own text.
+- **The large-picture time is measured, not guessed** (`bun run measure:capture`, needs
+  `CHROME_PATH`; add `NOISE=1` for the worst case). It drives the real popup with a raw CDP socket,
+  times each capture from the CAPTURE press to `done` (after the file is on disk), and reads the
+  **saved PNG's own header** so the size is the file, not the request. Add `BIG=1` for the 267.4 MP
+  canvas ceiling (390 × 844 at 28.5×). The size fields are set with the ratio on Free, because a
+  locked ratio would rewrite one field from the other and measure a different picture. Every PNG
+  screenshot asks
+  Chrome for its faster encoder (`optimizeForSpeed`), on one shot and on tiles alike. On this
+  desktop a plain page took 0.58 s at 1.9 MP, 0.70 s at 17.3 MP, 1.57 s at 69.1 MP, 2.15 s at
+  108.0 MP and 2.90 s at 155.5 MP (about 50–55 MP/s at the largest sizes). The same sizes filled
+  with random noise, the worst case for the PNG encoder, took 0.72 s, 1.67 s, 12.3 s, 20.6 s and
+  29.8 s (about 5 MP/s); **267.4 MP took 41.3 s** against the line's 54 s bound, and the saved file
+  was the full 11 115 × 24 054 px. A real photo-heavy page
+  (`PAGE=photo-page.html`, a full-bleed photograph, a 300 KB JPEG at 1184 × 880) took **11.3 s at
+  108.0 MP** and **15.0 s at 155.5 MP**, against the line's 11 s and 16 s — within a fifth, so the
+  estimate fits a real page.
+  Pages differ about tenfold in speed, so the line gives a range. The first number uses **10 MP/s**
+  and the second is twice it, the bound for a detailed page: the 267.4 MP example says **27 s, or up
+  to 54 s for a detailed page**. A plain page finishes well under the first number, a photo-heavy page
+  is close to it, and random noise lands under the second: 29.8 s at 155.5 MP against 32 s, and
+  41.3 s at 267.4 MP against 54 s. The 2× bound holds at the ceiling, so it stays. A shortcut
+  capture has no popup, so the worker shows the same warning as one system notification, and the
+  Console gets one warning line.
+- **Open and repaint times on a 96 MP capture** (`bun run measure:editor`, 12000 × 8000, headless
+  Chromium, 5 runs, median): the editor opened in **443 ms** and a full repaint took **1.5 ms**
+  (17 ms to the next frame). The base is one scaled cache made when the surface changes: 6000 × 4000
+  (96 MB) at the automatic 1/2 preview, against 384 MB for the old full-size copy, which opened in
+  620 ms. Against the uncached image source (427 ms) the cache costs about 16 ms once and nothing
+  per frame. `PREVIEW=full` switches to Full after opening and reports that switch as a third number.
+  `BUILD_DIR` picks the build, so a variant can be measured against `dist`.
+- **Full preview costs a full-size cache** (`PREVIEW=full bun run measure:editor`, same 96 MP
+  picture, 4 runs, median). Turning the 1/2 preview off made a 12000 × 8000 canvas in **about
+  2.3 s** with or without the cache (the slow part is the first full repaint; the cache build fits
+  inside it). After that, one full repaint took **1.5 ms** with the cache and **245 ms** without it,
+  and the next frame came at 17 ms against 250 ms. So the cache holds 384 MB at Full preview and
+  turns a 4 fps repaint into a fast one; without it the picture is smaller in memory but editing at
+  Full size is slow. The edit path is the same either way: the capture is the only base.
+- **The editor on a 35 MP capture** (`bun run e2e:large`, new): a 7000 × 5000 picture opened at the
+  automatic 1/2 preview (canvas 3500 px, footer "Preview 50%"). A blur, a pixelate and an eraser
+  were drawn with the mouse, then Save was read back at full size: **7000 × 5000**, sharp stripes
+  outside the marks (lightness spread 255), a blur inside its box (spread 0), a pixelate block with
+  equal pixels, and no pen stroke left under the eraser.
+- **The eraser was broken and is fixed.** It sampled the live scene, so a pen stroke drawn before
+  it was copied back and stayed visible (the check read 194,64,43 — the accent red — before the
+  fix). It now fills its stroke with the capture itself, so a pen stroke, blur, dim or pixelate
+  under it is removed. The base is the decoded image plus one canvas cache at the on-screen size, so
+  there is a single path at every size.
+- **Why the base path changed the text-scrub repaint.** Drawing the base straight from the decoded
+  image made a mark's soft shadow edge composite 1–3 units differently from a canvas blit, so a
+  frame painted after a scrub differed from the same frame after a hide/show by up to 43 faint
+  pixels; a canvas copy of the capture made it byte-identical. The cache canvas keeps that exact
+  canvas-to-canvas result, and a style commit now always repaints the whole frame instead of only a
+  region, so a committed picture matches any later full repaint.
+- **High densities in all four modes.** The same test selects Area and Element at 390 × 844 and
+  reads the menu: both offered **28.5×** and both hinted "Highest here: 28.5× · this machine allows
+  about 268.4 MP". The unit test checks that their list equals the Viewport list at that size, and
+  that a pick larger than the viewport (6144 × 3456) is still gated after the pick.
+- **A forced 8192 px cap, on a GPU this computer does not have** (`bun run e2e:cap`, which starts
+  Chromium with SwiftShader): the GL probe answered **8192** exactly, so the tiling below is driven
+  by that cap, not by this machine's card. At 6× the 1366 × 768 page saved **8196 × 4608 from
+  4 tiles**, and at 15.5× it saved **21 173 × 11 904**. The colour checker read every row of both:
+  0 bad rows and drift ≤ 0 band, so no band was repeated or lost at a tile edge.
+- **The retry is proven with a fake failure** (`development/tests/unit/cap-retry.test.ts`, 12 tests).
+  A clamped image (4096 px wide when 8196 was asked for), an unreadable header, and an empty image
+  (`IMAGE_INVALID`) each cause one retry that halves 8192 to 4096 and returns the tiled picture. The
+  same rule covers the tiled path: an empty tile, or a tile smaller than its clip, is marked with the
+  cap it used, and the grid runs again at 4096 and then 2048. An exact size is kept without tiles,
+  the cap never halves below 2048, and a blank page or a timeout or protocol error is rethrown
+  instead of retried.
+- **The retry did not come from real hardware.** A single shot **18 000 px wide succeeded** on the
+  8192 px software GPU (Chromium composes it), so no true single shot failed at the cap in the
+  browser. The retry path is therefore proven by the unit test above, and the browser proves the
+  tiling at the forced 8192 px cap.
+- **Not run for this record:** the computed 81.5× at 200 × 200 (the canvas allows it, but it was not
+  captured), and a 16K-tall page.
+
+## 0.9.0 — high density, tiled grids, a measured budget
+
+- **Unit suite: 249 tests, 1391 expectations, 18 files, all passing** (`bun test`). New cases cover
+  the caps (RAM buckets, canvas ceiling, probe sanitising), the density ladder and its computed
+  maximum, a 50 MP budget refusing 10× while keeping 6×, the grid plan (exact coverage, columns,
+  remainder rows, one tile, empty), and the changed gates in the protocol flow.
+- **Density measured end to end with the real extension.** `development/tests/e2e/density.e2e.ts`
+  runs as the last step of `bun run e2e` (and alone as `bun run e2e:density`). It drives the real
+  popup, presses CAPTURE (twice when the job asks for confirmation) and reads each saved PNG's
+  header and byte count. The four cases are 6× at 1366 × 768, 6× at 3000 × 200 (columns), 2× on the
+  12000 px page (rows) and the computed maximum at 1366 × 768. Software rasterisation (`--disable-gpu`, the default of the
+  harness): 1366 × 768 at 6× saved **8196 × 4608** in 1.2 s as one screenshot; at 10× saved
+  **13 660 × 7680** in 2.2 s from 5 tiles; at the computed maximum 15.5× saved **21 173 × 11 904**
+  (252 MP) in 5.0 s from 18 tiles; 3000 × 200 at 6× saved **18 000 × 1200** from two columns; and
+  1440 × 12 000 at 2× saved **2880 × 24 000** from three tiles. With GPU rasterisation
+  (`SPECTRA_GPU=1`) the same four cases saved the same sizes; the maximum took 22.1 s and the tall
+  page 5.3 s. Every size matched its header exactly and the worker logged no error.
+- **No band is repeated or lost at a tile seam.** `development/tests/e2e/density-bands.e2e.ts`
+  (`bun run e2e:bands`) captures a fixture whose every CSS row has a unique colour (the row number
+  is encoded in red and green) and labels every 100 px. Each saved PNG is decoded in the browser,
+  one colour is read per device row, and the row is compared with the CSS row it must show. Cases:
+  a 1× reference (768 rows), 6× at 1366 × 768 (4608 rows, one shot), 6× at 3000 × 768 (4608 rows,
+  two columns), 6× at 1366 × 3000 (18 000 rows, seven rows of tiles) and 15.5× at 1366 × 768
+  (11 904 rows, 18 tiles). **Every row matched, with drift 0 and no backward step**, and the
+  downscaled copies show the labels 0–700 (and 0–2900 for the tall page) in order, with no
+  duplicate and no gap. The first run failed on the tall page because the checker clamped the
+  expected row to 767 instead of the page height; after that fix all 20 checks passed. The tile
+  plan did not need a change.
+- **The editor handoff carries a Blob, not base64.** `pending-image.ts` stores the image as a Blob
+  in IndexedDB, and `copy.ts` and `annotate.ts` use that Blob directly. The full-capture test now
+  turns Annotate on, captures 800 × 600 at 2×, finds the editor tab and reads its footer:
+  **1600 × 1200 px**, so the worker wrote the record and the editor opened it at full size. The
+  Playwright copy and annotate suites seed the same Blob record and both pass, including the copy
+  page's countdown and the editor's save and handoff paths.
+- **Not run for this record:** the popup Behaviour case at a synthetic 8192 px cap, and opening
+  67 MP and 191 MP images in the editor.
 
 ## 0.8.2 — keys for every list, preview sizes, two pick modes end to end
 
 - **Unit suite: 232 tests, 1279 expectations, 17 files, all passing.**
 - **A full end-to-end capture writes a real file.** `development/tests/e2e/full-capture.e2e.ts`
-  (also `bun run e2e:capture`, and the last step of `bun run e2e`) loads the real `dist/` into a real
+  (also `bun run e2e:capture`, and a step of `bun run e2e`) loads the real `dist/` into a real
   Chromium with `--load-extension`, finds the extension id in its own service worker, opens the
   actual popup page, sets the size and density there, presses CAPTURE and reads the PNG that lands
   on disk from its IHDR header. Measured in one run: 800 × 600 at 2× saved **1600 × 1200**, 400 × 300
@@ -22,11 +155,11 @@ This file records what was run, what passed, and what was **not** run. A test is
   tab that starts it, so each pick opens its own popup tab, and the job, the download list and the
   logs are read from a separate reader tab. The same run checks that every capture started, that
   `chrome.downloads` reports five complete downloads, and that the worker wrote console entries and
-  none is an error (59 to 62 entries across runs). The checks are 13 of 13. One limit remains: Chromium
+  none is an error (59 to 73 entries across runs). The checks are 15 of 15. One limit remains: Chromium
   names the file from the blob when a test forces a download folder, so the on-disk name is a UUID
   and the sanitised name is only covered by the naming unit tests.
 - **A compatibility test ties the files together.** `development/tests/unit/compatibility.test.ts`
-  reads the markup and the source and fails when they drift: all 167 element lookups in the seven page
+  reads the markup and the source and fails when they drift: every element lookup (more than 160) in the seven page
   scripts (typed and bare `el()` calls, and direct `getElementById()` calls, on the popup, annotate,
   copy, guide and offscreen pages) exist in their own page, no page repeats an id, every local `src`/`href` a page
   loads is in the source tree (a page script must instead be a bundle entry point), every guide link
@@ -228,8 +361,8 @@ This file records what was run, what passed, and what was **not** run. A test is
 
 ## 0.8.1 — shortcuts, copy only, naming and picker precision
 
-- **Unit suite: 207 tests, 924 expectations, 14 files, all passing.** New cases cover the
-  slice plan (the first screen is its own slice, then normal tiles), the
+- **Unit suite: 207 tests, 924 expectations, 14 files, all passing.** New cases covered the
+  first-screen slice then normal tiles, the
   four naming styles and the folder in `buildFilename`, `sanitizeFolderName`, the stricter
   preference sanitiser and the nested sub-option gating in `validateCaptureOptions`, and the
   manifest's four commands with no `contextMenus` permission.
@@ -243,8 +376,8 @@ This file records what was run, what passed, and what was **not** run. A test is
 - **Not run: the real keys, or a sticky element hidden by hand.** A keystroke cannot be sent
   to the browser's command system from these tests, so the manifest registration and the worker
   listener are covered by the unit rules, not by pressing Alt+Shift+S in a real session. The
-  After-the-first-screen slice plan is unit-tested; a real scrolling site with sticky headers was
-  not captured and checked by eye.
+  The after-the-first-screen split was not checked by eye on a real scrolling site at that time; it
+  now runs in the full-capture e2e (see the recorded runs).
 
 ## 0.8.0 — editor scrub, layer-correct effects and toolbar pass
 
@@ -434,8 +567,9 @@ This file records what was run, what passed, and what was **not** run. A test is
 - **Rendering stays smooth.** The base image is cached, pointer moves repaint only the dirty region,
   and the layer list is no longer rebuilt on every animation frame. The canvas fits the stage and has
   Fit / zoom controls, and tool defaults scale with the capture so 2×/4K marks are visible.
-- **Handoff has no quota ceiling.** `pending-image.ts` now writes one single-use IndexedDB record per
-  slot instead of 900,000-character `storage.session` chunks (12 chunks exceeded the 10 MB quota).
+- **Handoff has no quota ceiling.** `pending-image.ts` writes one single-use IndexedDB record per
+  slot, as a Blob, instead of 900,000-character `storage.session` chunks (12 chunks exceeded the
+  10 MB quota).
 - **`e2e:pw:annotate` covers the repaired paths:** every tool, panel gating, multi-select, text
   editing and resizing, arrowheads on Line, keyboard after a tool click, no-op click undo, zoom,
   Save/download completion, IndexedDB consumption, and a 3000 px capture. It is wired into
@@ -648,7 +782,7 @@ This file records what was run, what passed, and what was **not** run. A test is
   resolving the tab freshly on every capture, and skipping extension pages. Verified in a real
   Chromium run: the job now advances past the URL check to the debugger stage with the shipped
   manifest and no test-only permission grant.
-- **Impossible full-page sizes** (e.g. 6K at 2× ≈ 245 MP) could be selected and were only refused
+- **Impossible full-page sizes** (e.g. 6K at 2× ≈ 148 MP at the 6000 px estimate) could be selected and were only refused
   at capture time. Fixed by checking total pixels against a realistic full-page height estimate in
   `allowedDprs()` and `validateRequest()`, clamping a saved density that is no longer allowed, and
   showing the estimated dimensions in the OUTPUT receipt. Regression tests added.
@@ -686,9 +820,146 @@ bun run screenshots:pw # regenerates docs/screenshots from the real build
 - **Playwright message-flow test:** passed. The popup's `START_CAPTURE` (now carrying the resolved target tab) reached the real service worker, a job record was created and reached a terminal state, console entries and the badge were written back, and an assertion guards against a `RESTRICTED_URL` regression.
 - **Playwright guide test:** passed. Five quick-start steps, at least eight framed cards and at least ten section screenshots loading successfully, and no in-view element left hidden after scrolling.
 - **Raw-CDP browser tests (`bun run e2e`):** passed on 4 December 2026 with `CHROME_PATH` pointing at the locally installed Playwright Chromium. The protocol run passed 17/17 cases at exact sizes (including 7680 × 4320, a 12000 px full page, sticky elements, the lazy-image warm-up and the aspect-ratio re-layout) and refused the over-limit and `chrome://` cases with the right codes; popup-behaviour passed 15/15 checks and dropdown 9/9. `bun run verify` does not run these scripts.
-- **Screenshot generation:** passed. Twenty-three images are produced from the real extension: control crops at 3× device resolution with padding, and full popup/guide views at CSS resolution. The guide embeds twenty-one of them, and `docs/README.md` links all twenty-three. The generator syncs `dist/screenshots` before capturing the guide so its embedded images are never from the previous build.
+- **Screenshot generation:** passed. Twenty-six images are produced from the real extension: control crops at 3× device resolution with padding, and full popup/guide views at CSS resolution. The guide embeds twenty-three of them, and `docs/README.md` links all twenty-six. Two of the shots show Full page mode on purpose: the Output page with its density menu (`fullpage-menu.png`) and the Size page with the measured-height hint (`fullpage-hint.png`), because no other shot uses that mode. A third, `guide-height-rule.png`, scrolls the built guide to the density note that carries the remembered-height and reload rule, so that text is visible in a screenshot too. The generator syncs `dist/screenshots` before capturing the guide so its embedded images are never from the previous build.
 - **Source security audit:** one confirmed medium finding (MV3 worker unload) was fixed; all other reviewed surfaces were explicitly rejected as non-findings. See `SECURITY.md`.
 - **Manifest validation:** the project's own `scripts/validate.ts` passes; it enforces the Chromium MV3 manifest shape, permissions, declared-CSP safety and asset references.
+
+These bullets describe the runs of each release as they were made; some are dated. The current
+results, and every later run, are in **Recorded runs on this machine** at the end of this file.
+
+## Test machine
+
+Every number in this file, unless it says otherwise, was measured on one desktop:
+
+| Part | Value |
+| --- | --- |
+| CPU | Intel Core i5-12400F (6 cores, 12 threads) |
+| GPU | AMD Radeon RX 6600, 8 GB VRAM |
+| RAM | 32 GB DDR4 |
+| Browser | Chromium 159.0.8154.6 (Playwright build 1255) |
+| OS | Windows 10 Pro |
+
+The browser reports 32 GB, so `capsForDevice()` gives the full 268 435 456 px canvas budget. A
+machine with less RAM gets a smaller budget: `min(268 M, max(25 M, deviceMemory × 12.5 M))`.
+
+## Where the limits really are
+
+The picture is limited by two things: this computer (RAM budget and time) and the browser's own
+canvas (32 767 px per side, 268 435 456 px in total). The graphics card only sizes the tiles, so a
+small GPU lowers the tile count per shot, never the result size.
+
+Earlier versions treated **100 MP and 16 384 px per side as fixed browser limits**. That was wrong:
+they were cautious assumptions. 0.10.0 replaced them with the computed budget and the tiled grid,
+and every size in this file was measured after that change. We are sorry for the wrong claim.
+
+## Density coverage
+
+Every density the menu offers is checked, in every mode, not only a hand-picked few:
+
+- **Unit sweep** (`development/tests/unit/dimensions.test.ts`): 4 budgets × 4 modes × 10 sizes ×
+  5 page heights (none, 0, 6000, 12 000, 40 000) — 800 cases. Each one checks that the list is
+  ascending with no repeat, that the whole ladder is present, that the enabled rows are an unbroken
+  prefix, that every enabled density passes `assessOutput()` and every greyed one is refused by it,
+  that `highestDpr()` is the last enabled row, and that `validateRequest()` accepts the top row.
+- **Remembered height** (`development/tests/unit/page-height.test.ts`, 6 tests): a measured height
+  is kept for its own tab, width and page only, and a request at another width (the 390 px case) or
+  another page URL gets null while the record itself stays usable, so switching back matches again.
+  Only one record is kept: a capture on another tab or at another width replaces it. A hash is not
+  stored, so `page#a` and `page#b` share the record. Heights are rounded up, capped at 32 767 px, a
+  height with no page URL is not kept, and bad input and a stored value that is not a record are
+  refused.
+- **A page load drops the height in the real popup** (`bun run e2e:pw:popup`): a second tab is made
+  active on a local http page and given a fresh 1200 px record (12 000 px tall). The Full-page menu
+  at 1200 × 900 shows that page (top 2.5× at 32 GB). A hash change in that tab must keep it: the test
+  records the tab events and checks the `#section` event arrived **with `status: "loading"`**, so the
+  status alone cannot be the test, yet the menu stays at 2.5× and the record is still stored. The page
+  then grows by 20 000 px **without navigating**: no tab event fires, so the menu still shows 2.5× and
+  the record is still stored. This is the current behaviour, not a guard: there is no age limit, so a
+  page that grows in place keeps its old height until the next capture replaces the record. A
+  **reload of the same URL** is tested next: the server answers the second load with a page 20 000 px
+  taller, and the menu goes back to the estimate (top 5×) with the record deleted, because a reload
+  can fetch a different page and the old height would be wrong. The URL does not change, so the popup
+  treats a loading update with no new document URL, or the same URL again, as a reload. The tab
+  then loads another document in the same tab; the popup drops the height, so the menu is back on the
+  estimate (top 5×), the enabled rows equal the estimate menu, and the stored record is gone. The
+  popup is then closed, the tab moves to another page, and a fresh popup opens on it: the menu shows
+  the estimate again (top 5×), because the record's URL does not match the page at open.
+- **Real menu** (`popup-behaviour.e2e.ts`, now 29 checks): in all four modes at 800 × 600,
+  1366 × 768, 1920 × 1080 and 3840 × 2160, the real `<select>` is ascending, has no gap, shows an
+  enabled value, names its top density in the hint, Full page never offers more than Visible, and
+  Area and Element equal Visible.
+- **Every step captures** (`DENSITY_CASES=steps bun run e2e:density`): at 800 × 600 the extension
+  saves each density the menu allows up to 6× (1, 1.5, 2, 3, 4, 5, 6) at exactly 800 × 600 × the
+  density. `stepsfull` does the same for Full page on the 12 000 px fixture at 1×, 1.5× and 2×,
+  including the saved height.
+- **A small 4 GB budget agrees with itself.** `navigator.deviceMemory` 4 gives the 50 MP floor, and
+  the menu, the warning and the gate are checked against each other at that budget:
+  - Unit (`dimensions.test.ts`, 969 assertions): across 4 modes × 10 sizes, a row is enabled exactly
+    when the capture gate would not refuse it, the warning is on exactly when the gate says
+    "confirm", the top row passes `validateRequest()` and one row above it fails.
+  - Real popup (`e2e:pw:popup`): with `deviceMemory` 4 the Full-page menu at 1200 × 900 is
+    1, 1.5, 2, 2.5× (hint "Highest here: 2.5× · this machine allows about 50 MP"), 1× shows no
+    warning and 2.5× (45 MP) shows "about 5 s … up to 10 s"; a 390 × 844 viewport reaches 12×
+    (47.4 MP) and warns there with the same 5 s and 10 s.
+  - Real capture (`DENSITY_CASES=fourgb bun run e2e:density`): the 12× top of that 4 GB phone menu
+    saves **4680 × 10128** in 0.9 s, so the top row is a real picture, not a menu-only promise.
+  - Limit: Chromium derives `navigator.deviceMemory` from the machine, and no switch lowers it for
+    the service worker, so the worker's own 4 GB refusal is exercised through the same
+    `assessOutput()` in the unit check; the real browser keeps its 32 GB report.
+- **The menu follows the page** (`DENSITY_CASES=menu,remembered`): before a Full-page capture the
+  menu matches the 6000 px estimate; after one capture on that tab it matches the measured 12 000 px
+  (at 1200 wide that is 2.5× instead of 5×), because the worker kept the height it measured. A
+  390 px wide full page is then chosen and the menu is back on the estimate (up to 5×, where the
+  1200 px height would have stopped at 2.5×), so it can never offer a density that the capture then
+  refuses for the wrong height. A page load in the watched tab drops the height at once, which the
+  popup test above checks.
+
+## Recorded runs on this machine
+
+This table is the one place for run results. Every row was measured on the machine above, with the
+commands as written; "checks" are the PASS lines of that script. Earlier blocks in this file record
+what passed on the day of that release.
+
+| Date | Command | Result |
+| --- | --- | --- |
+| 2026-12-13 | `bun run check` | typecheck 0, 271 unit tests / 23 925 expectations, build 0 |
+| 2026-12-13 | `bun run e2e` (all five scripts) | protocol 20/20, popup 29/29, dropdown 15/15, capture 22/22 (with the first-screen split), density 75/75 |
+| 2026-12-13 | `bun run e2e` (protocol) | 20 of 20 cases |
+| 2026-12-13 | `popup-behaviour.e2e.ts` | 29 of 29 checks |
+| 2026-12-13 | `bun run e2e` (dropdown) | 15 of 15 checks |
+| 2026-12-13 | `bun run e2e:capture` | 22 of 22 checks: seven real captures, including the first-screen split with the sticky nav hidden after the first screen |
+| 2026-12-13 | `bun run e2e` (density, all cases) | 75 of 75 checks |
+| 2026-12-13 | `DENSITY_CASES=menu,steps,stepsfull,remembered bun run e2e:density` | 48 of 48 checks, after the page-load drop |
+| 2026-12-13 | `DENSITY_CASES=fourgb bun run e2e:density` | 5 of 5 checks, 4680 × 10128 at 12× in 0.9 s |
+| 2026-12-13 | `DENSITY_CASES=remembered,menu bun run e2e:density` | 8 of 8 checks |
+| 2026-12-13 | `bun run e2e:pw:popup` | hash change and in-place growth keep the height (2.5×), a reload and a document load drop it (→ 5×), a reopen on another page uses the estimate (5×); 4 GB menu/warning agree; warning wraps in 3 lines, CAPTURE at 544 of 600 px |
+| 2026-12-13 | `bun run e2e:pw:fixtures` | 7 of 7 pages |
+| 2026-12-13 | `bun run measure:capture` | 0.58 s at 1.9 MP, 0.70 s at 17.3 MP, 1.57 s at 69.1 MP, 2.15 s at 108 MP, 2.90 s at 155.5 MP |
+| 2026-12-13 | `PAGE=photo-page.html bun run measure:capture` | 11.3 s at 108 MP, 15.0 s at 155.5 MP |
+| 2026-12-13 | `NOISE=1 BIG=1 bun run measure:capture` | 41.3 s at 267.4 MP, under the 54 s bound |
+
+## Test-harness cleanup
+
+The raw-CDP tests and the Playwright tests each start real browsers. Both used to stop only the
+process they spawned, so Chromium's renderer and GPU children survived, kept the profile folder
+locked, and filled the temp folder with `spectra-*` and `playwright_chromiumdev_profile-*` folders
+after every failed or interrupted run. `development/tests/browser-cleanup.ts` now owns every browser
+and profile:
+
+- `launchBrowser()` stops the whole process tree (`taskkill /T /F` on Windows) and forgets the profile.
+- The Playwright harness uses its own profile folder, so a browser that outlives its context can be
+  found by the folder name in its command line and stopped.
+- An `exit`, `SIGINT` and `SIGTERM` guard stops every registered browser and deletes every registered
+  folder, so a failed check or Ctrl+C leaves nothing behind.
+- The download folders of `density`, `density-bands`, `full-capture` and `measure-capture` are
+  registered too.
+
+Checked on 2026-12-13. Fifty-three leaked folders (`spectra-*` and
+`playwright_chromiumdev_profile-*`) were removed from the temp folder. Then
+`popup-behaviour.e2e.ts` (29/29), `e2e:pw:popup` and `e2e:pw:guide` each ran, and afterwards there
+were **0 `chrome.exe` processes and 0 leftover folders**. A throwaway script that starts a browser
+and then throws ended with exit 1 and also left **0 processes and 0 folders**, so the exit guard is
+what keeps a failed run clean.
 
 ## Known tooling constraint
 
@@ -698,7 +969,9 @@ Playwright drives Chromium over CDP, so `chrome.debugger` cannot also attach to 
 
 - The raw-CDP scripts skip with exit 0 unless `CHROME_PATH` is set, so a run without it proves nothing about them; check the printed `SKIPPED` line before claiming coverage.
 - An automated accessibility audit (axe/Lighthouse) and any full-palette contrast sweep. The figures in `DESIGN.md` were measured by hand on the built extension: the WCAG ratio of five text pairs, and the box size of every visible target in the popup's four pages at 380 × 600 and the guide at 1440 × 900.
-- Captures on real pages at the stated pixel limits. The 16,384 px side and 100 MP total remain provisional until measured on real hardware.
+- Nothing is pending at the stated limits: the 16 384 px side and the 268 MP canvas were measured
+  end to end on the test machine below (`TESTING.md`, `density.e2e.ts`, `e2e:cap`). What is still
+  untested is other hardware: no run on a low-RAM laptop, on an older GPU, or on macOS and Linux.
 - Screen readers and Windows/macOS text rendering. The Playwright checks are programmatic, not a manual VoiceOver or NVDA pass.
 
 ## Font verification

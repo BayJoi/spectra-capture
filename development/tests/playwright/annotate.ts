@@ -45,7 +45,7 @@ async function pendingCount(page: Page, slot: "annotate" | "copy"): Promise<numb
 }
 
 async function main(): Promise<void> {
-  const run = await launchExtension("dist", false, 1);
+  const run = await launchExtension(process.env.BUILD_DIR ?? "dist", false, 1);
   try {
     const generator = await run.context.newPage();
     await generator.goto("about:blank");
@@ -662,7 +662,8 @@ async function main(): Promise<void> {
     const scrubEye = page.locator("#layer-list .layer-row .layer-eye").first();
     await scrubEye.click(); await page.waitForTimeout(80);
     await scrubEye.click(); await page.waitForTimeout(150);
-    assert(differs(scrubbed, await pixels()) < 8, "scrubbing the text size left the earlier sizes behind");
+    const scrubDelta = differs(scrubbed, await pixels());
+    assert(scrubDelta < 8, `scrubbing the text size left the earlier sizes behind (${scrubDelta} px)`);
 
     // Style edits with no selection change tool defaults and are undoable too.
     await pickTool(page, "text");

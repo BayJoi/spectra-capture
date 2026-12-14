@@ -3,7 +3,9 @@
  *
  * `chrome.storage.session` is capped at 10 MB, which a high-density PNG exceeds as base64.
  * IndexedDB lives on the same extension origin, needs no extra permission, and has a much larger
- * quota, so the image is stored as one record and removed the first time a page reads it.
+ * quota, so the image is stored as one record and removed the first time a page reads it. The
+ * record holds the image as a Blob, which IndexedDB stores as bytes: a base64 string would be a
+ * third larger in memory and would have to be decoded again in the editor.
  * Each consuming page owns a distinct slot, so enabling "annotate" and "copy" together opens two
  * independent tabs without them fighting over one record.
  */
@@ -16,7 +18,8 @@ const STORE = "images";
 
 export interface PendingImage {
   jobId: string;
-  base64: string;
+  /** The encoded image itself. IndexedDB keeps it as bytes, not as text. */
+  blob: Blob;
   mime: "image/png" | "image/jpeg";
   filename: string;
 }
@@ -76,8 +79,8 @@ function isRecord(value: unknown): value is PendingRecord {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Partial<PendingRecord>;
   return (record.mime === "image/png" || record.mime === "image/jpeg")
-    && typeof record.base64 === "string"
-    && record.base64.length > 0
+    && record.blob instanceof Blob
+    && record.blob.size > 0
     && typeof record.filename === "string";
 }
 
@@ -104,7 +107,7 @@ export async function readPendingImage(slot: PendingSlot = "annotate"): Promise<
     if (!isRecord(value)) return null;
     return {
       jobId: typeof value.jobId === "string" ? value.jobId : "",
-      base64: value.base64,
+      blob: value.blob,
       mime: value.mime,
       filename: value.filename || "spectra-capture.png",
     };

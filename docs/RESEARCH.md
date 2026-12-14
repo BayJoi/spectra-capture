@@ -127,3 +127,20 @@ Three parallel research passes covered region capture, CDP element inspection, a
 | Removing a forced hover after `Emulation.clearDeviceMetricsOverride` can leave the old hover styles in Chromium's cached style tree even though `element.matches(':hover')` is false. Clearing hover first and restoring metrics afterwards avoids it. | Local Playwright/CDP probe, 2026-11-28 |
 
 **Decision:** the picker marks the CSS `:hover` chain at the start of a selection (plus a chain held just before the drag) and Visible/Full page mark the chain present at capture start. The backend forces those nodes to `hover` before the screenshot and clears the force before restoring the viewport. Markers are attributes and forced state exists only in the debugger session, so the page's own styles are never edited. This covers CSS-driven menus; JavaScript menus that react to pointer events still need the delay option.
+
+## 15. Screenshot and PNG speed (2026-12-12)
+
+| Finding | Source |
+| --- | --- |
+| `Page.captureScreenshot` accepts `optimizeForSpeed`, which picks a faster encoder at the cost of a larger file. A Chromium benchmark of 100 PNG captures took 47.6–50.2 s with it and 87.5–88.8 s without it — about 1.8× faster. | [Chromium 40242738](https://issues.chromium.org/issues/40242738), [CDP Page](https://chromedevtools.github.io/devtools-protocol/tot/Page) |
+| The PNG encoder, not the screenshot, is the slow part of a detailed picture: the same sizes took about 55 MP/s on a plain page and about 5 MP/s of random noise, measured in this project. | `docs/TESTING.md`, `development/tests/e2e/measure-capture.e2e.ts` |
+| A very tall one-shot capture can silently repeat pixels past about 16 384 device pixels, so tiles stay the safe path above the side cap. | [GoogleChrome modern-web-guidance #1403](https://github.com/GoogleChrome/modern-web-guidance-src/issues/1403) |
+| Extension messages are JSON, capped at 64 MiB, and give no zero-copy transfer of an `ArrayBuffer`. Sending the PNG to the offscreen document in 4 MiB base64 chunks (already done) is the practical route; an offscreen document is needed for a blob URL, not because it encodes faster. | [Chrome messaging](https://developer.chrome.com/docs/extensions/develop/concepts/messaging), [Chrome offscreen](https://developer.chrome.com/docs/extensions/reference/api/offscreen/) |
+| `createImageBitmap()` plus `OffscreenCanvas.convertToBlob()` decode and encode bounded tiles without the page, but a full-size canvas is still a full RGBA surface: about 400 MB at 100 MP and 1.04 GB at 260 MP. A smaller tile budget keeps that memory down. | [HTML canvas](https://html.spec.whatwg.org/dev/canvas.html), [Chromium canvas limits](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/third_party/blink/renderer/core/html/canvas/canvas_rendering_context_host.cc) |
+
+**Decision:** `optimizeForSpeed:true` is now set on every PNG screenshot, single shot and tile, so the
+1.8× encoder gain also reaches Visible, Area, Element and single-shot Full page. JPEG is left alone so
+the user's quality value is what is encoded. The stitched canvas is unchanged (one base canvas,
+24 MP tiles); moving PNG encoding to a worker thread or a WASM encoder was rejected: both add a
+dependency, and no measured gain was available to justify the risk. Base64 stays because CDP returns
+it and extension messaging is JSON-only.

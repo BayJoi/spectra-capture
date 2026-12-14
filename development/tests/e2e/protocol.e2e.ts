@@ -144,11 +144,14 @@ await runCase("Full page, fixed and sticky elements", "fixed-elements.html", { w
 await runCase("Full page with 'Load lazy images by scrolling'", "lazy-images.html", { width: 1440, height: 900, mode: "fullpage", warmUp: true }, { w: 1440, minH: 2000 });
 
 // --- Limits and refusals ---
-await runCase("6K at 3× is refused before the browser is touched", "normal-page.html", { width: 6144, height: 3456, dpr: 3 }, { code: "TOO_LARGE" });
-// With local tiling available (as in the extension's service worker) this is stitched instead.
-// This raw-CDP harness runs in Bun, where OffscreenCanvas is absent, so the single-shot cap applies.
+// This harness supplies no caps, so the conservative 100 MP default budget applies.
+await runCase("6K at 3× is refused by the default 100 MP budget", "normal-page.html", { width: 6144, height: 3456, dpr: 3 }, { code: "TOO_LARGE" });
+// A 69 MP page is over the single-shot cap, so the first answer is a confirmation request. With
+// local tiling (the extension's worker) it is then stitched; this raw-CDP harness runs in Bun,
+// where OffscreenCanvas is absent, so a confirmed attempt fails cleanly instead of cropping.
 if (typeof OffscreenCanvas === "undefined") {
-  await runCase("Full page at 2× of 12000 px exceeds the single-shot cap without tiling", "long-page.html", { width: 1440, height: 900, dpr: 2, mode: "fullpage" }, { code: "TOO_LARGE" });
+  await runCase("Full page at 2× of 12000 px asks for confirmation first", "long-page.html", { width: 1440, height: 900, dpr: 2, mode: "fullpage" }, { code: "CONFIRM_REQUIRED" });
+  await runCase("A confirmed tall page fails cleanly without local tiling", "long-page.html", { width: 1440, height: 900, dpr: 2, mode: "fullpage", confirmLarge: true }, { code: "IMAGE_INVALID" });
 }
 await runCase("Browser pages (chrome://) are refused", "normal-page.html", { width: 1440, height: 900 }, { code: "RESTRICTED_URL" }, "chrome://settings/");
 

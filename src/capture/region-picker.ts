@@ -17,7 +17,6 @@ interface ViewportRect {
   y: number;
   width: number;
   height: number;
-  scale?: number;
 }
 
 /** Reads the document scroll offset purely through CDP — no page JS, no interpolated expression. */
@@ -56,13 +55,6 @@ function overlayConstants(style: PickStyle): string {
   return `const C = ${JSON.stringify(palette)}; const MOTION = ${style.motion ? "true" : "false"}; const PAD = ${pad}; const EASE = 'cubic-bezier(.2,.8,.2,1)';`;
 }
 
-/**
- * Shared corner brackets and motion. The old full-width scan line and animated box-shadow are gone:
- * the line read as a stray divider and animating shadows repaints the page. One smooth alternate
- * opacity pulse drives all four brackets together; a small accent square traces the whole perimeter.
- * The bracket pulse is opacity-only (composited); the small runner uses left/top so its path can
- * follow the box size — one cheap 12px element, not a full-width repaint.
- */
 /** A live W × H tag under the selection, so the picked size is visible before it is captured. */
 const SIZE_BADGE = `
   const badge = document.createElement("div");
@@ -82,6 +74,11 @@ const SIZE_BADGE = `
   };
 `;
 
+/**
+ * Corner brackets and motion. One smooth alternate opacity pulse drives all four brackets together;
+ * a small accent square traces the whole perimeter with left/top, so one cheap 12 px element moves
+ * instead of a full-width line or an animated shadow, which would repaint the page.
+ */
 const CORNER_TICKS = `
   // All four brackets share one layer so a single smooth opacity animation pulses them together.
   const ticksLayer = document.createElement("div");

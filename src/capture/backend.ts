@@ -2,24 +2,42 @@ import { en } from "../i18n/en";
 import { sleep, withTimeout } from "../shared/async";
 import { CaptureError } from "../shared/errors";
 import type { CaptureOptions } from "../shared/types";
+import { DEFAULT_CAPS, MAX_TEXTURE_SIZE_EXPRESSION, probedMaxSide, type Caps } from "../shared/caps";
 import type { TabWatch } from "./chrome-transport";
 import type { CleanupStack } from "./cleanup";
 import { DebuggerSession } from "./debugger-session";
-import type { CaptureEnv, Timeouts } from "./capture-controller";
-import { assessOutput, LIMITS } from "../validation/dimensions";
+import { gate, type CaptureEnv, type Timeouts } from "./capture-controller";
+import { assessOutput, toMegapixels, type OutputAssessment } from "../validation/dimensions";
 import { getContentSize, waitForReady, warmUpLazyContent } from "./page-metrics";
 import { captureFullPage, captureRegion, captureViewport } from "./screenshot-capture";
 import { applyViewport, clearViewport } from "./viewport-emulation";
 import { pickRegion } from "./region-picker";
 import { applyHideFixed, clearPickerArtifacts, runCountdown } from "./effects";
 import { applyPreservedHover, clearPreservedHover, clearStaleHoverMarks, markCurrentHover } from "./hover-state";
-import { captureTiledFullPage } from "./tiled-capture";
+import { captureTiledRect } from "./tiled-capture";
+import { readImageInfoFromBase64 } from "./image-validation";
+import { captureWithCapRetry, tiledWithCapRetry } from "./cap-retry";
+
+/** Says, in the Console, that a large picture can take time and memory. Shown before the gate, so
+ * the reason is visible even when the capture waits for confirmation. */
+function noteLarge(ctx: Context, assessment: OutputAssessment): void {
+  if (assessment.verdict === "confirm") {
+    ctx.env.log.warn(en.logs.largeStart(String(toMegapixels(assessment.pixels))));
+  }
+}
 
 /** The image bytes plus the size we expected before the image arrived. */
 export interface Captured {
   data: string;
   expectW: number;
   expectH: number;
+}
+
+export interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 /** Everything a backend needs to prepare a page and capture it. */
@@ -29,8 +47,12 @@ export interface Context {
   env: CaptureEnv;
   timeouts: Timeouts;
   tabId: number;
+  /** The page URL the capture resolved, when the caller knows it. */
+  url?: string;
   watch: TabWatch;
   cleanup: CleanupStack;
+  /** What this machine can capture. The side cap is replaced by the probed GPU value after attach. */
+  caps?: Caps;
   /** Set by the Chromium backend when the browser detaches the debugger mid-capture. */
   detachedReason?: string;
 }
@@ -46,6 +68,26 @@ export interface CaptureBackend {
 
 const stage = (ctx: Context, step: string, progress: number): void =>
   ctx.env.report(ctx.jobId, { step, progress });
+
+/**
+ * How long a picture may take, from its pixel count. A 13.5× viewport is a few hundred tiles; the
+ * fixed 90 s would cut it off, and an endless wait would hold the debugger forever.
+ */
+function captureTimeout(pixels: number, timeouts: Timeouts): number {
+  return Math.min(240_000, Math.max(timeouts.capture, Math.round(20_000 + (pixels / 1_000_000) * 1500)));
+}
+
+/** Where the page is scrolled to, in CSS pixels. */
+async function scrollOffset(cdp: DebuggerSession): Promise<{ x: number; y: number }> {
+  const result = await cdp.send<{ result?: { value?: { x?: unknown; y?: unknown } } }>("Runtime.evaluate", {
+    expression: "({ x: Math.round(window.scrollX), y: Math.round(window.scrollY) })",
+    returnByValue: true,
+  });
+  const value = result.result?.value;
+  const x = typeof value?.x === "number" ? value.x : 0;
+  const y = typeof value?.y === "number" ? value.y : 0;
+  return { x, y };
+}
 
 /**
  * Chromium: attach the debugger, emulate the viewport, wait, then use Page.captureScreenshot.
@@ -73,6 +115,123 @@ export class ChromiumBackend implements CaptureBackend {
     }
   }
 
+  /** The GPU's texture cap for this tab, falling back to the stored value when it cannot be read. */
+  private async probeCaps(ctx: Context, cdp: DebuggerSession): Promise<Caps> {
+    const caps = ctx.caps ?? DEFAULT_CAPS;
+    try {
+      const result = await cdp.send<unknown>("Runtime.evaluate", {
+        expression: MAX_TEXTURE_SIZE_EXPRESSION,
+        returnByValue: true,
+      });
+      const side = probedMaxSide(result);
+      return side ? { ...caps, maxSide: side } : caps;
+    } catch {
+      return caps;
+    }
+  }
+
+  /** One rectangle as a grid of tiles, stitched locally. A tile that is empty or clamped means the
+   * real texture cap is below the probed one: the grid is taken again with a smaller cap. */
+  private async captureTiled(
+    ctx: Context,
+    cdp: DebuggerSession,
+    rect: Rect,
+    assessment: OutputAssessment,
+    options: { format: "png" | "jpeg"; quality: number; firstScreenCssHeight?: number; afterFirstScreen?: () => Promise<void> },
+  ): Promise<string> {
+    stage(ctx, en.steps.capturing, 4);
+    const result = await tiledWithCapRetry({
+      caps: ctx.caps ?? DEFAULT_CAPS,
+      onRetry: (cap) => ctx.env.log.warn(en.logs.capRetry(cap)),
+      tiles: (caps) => withTimeout(
+        captureTiledRect(cdp, rect, ctx.opts.dpr, {
+          ...options,
+          caps,
+          onProgress: (done, total) => {
+            ctx.env.report(ctx.jobId, { step: en.ui.tileProgress(done, total), progress: 4 });
+          },
+        }),
+        captureTimeout(assessment.pixels, ctx.timeouts),
+        en.labels.capture,
+      ),
+    });
+    ctx.caps = result.caps;
+    ctx.env.log.info(en.logs.tiled(result.tiles));
+    return result.data;
+  }
+
+  /**
+   * A single screenshot, checked against the size we asked for. A GPU can report a larger texture
+   * cap than its compositor really allows; the shot then comes back empty or clamped. Halve the cap
+   * once and take the same rectangle in tiles, which is always safe.
+   */
+  private async singleShotWithRetry(
+    ctx: Context,
+    cdp: DebuggerSession,
+    rect: Rect,
+    assessment: OutputAssessment,
+    singleShot: () => Promise<string>,
+    options: { format: "png" | "jpeg"; quality: number },
+    beforeRetry?: () => Promise<void>,
+  ): Promise<string> {
+    const result = await captureWithCapRetry({
+      caps: ctx.caps ?? DEFAULT_CAPS,
+      expectedW: assessment.outW,
+      expectedH: assessment.outH,
+      singleShot,
+      readSize: readImageInfoFromBase64,
+      onRetry: (cap) => ctx.env.log.warn(en.logs.capRetry(cap)),
+      tiles: async (halved) => {
+        ctx.caps = halved;
+        if (beforeRetry) await beforeRetry();
+        return this.captureTiled(ctx, cdp, rect, assessment, options);
+      },
+    });
+    ctx.caps = result.caps;
+    return result.data;
+  }
+
+  /** One rectangle: a single shot when it fits, a grid of tiles when it does not. */
+  private async captureRect(
+    ctx: Context,
+    cdp: DebuggerSession,
+    rect: Rect,
+    assessment: OutputAssessment,
+    options: { format: "png" | "jpeg"; quality: number; firstScreenCssHeight?: number; afterFirstScreen?: () => Promise<void> },
+  ): Promise<string> {
+    if (assessment.singleShot && !options.firstScreenCssHeight) {
+      return this.singleShotWithRetry(
+        ctx,
+        cdp,
+        rect,
+        assessment,
+        () => withTimeout(
+          captureRegion(cdp, rect, options.format, options.quality),
+          ctx.timeouts.capture,
+          en.labels.capture,
+        ),
+        options,
+      );
+    }
+    return this.captureTiled(ctx, cdp, rect, assessment, options);
+  }
+
+  /**
+   * Tiled tiles are document clips, so the page must be at the top: fixed and sticky elements are
+   * positioned against the document there, and a scrolled page would move them per tile.
+   */
+  private async resetScrollForTiles(ctx: Context, cdp: DebuggerSession): Promise<void> {
+    const offset = await scrollOffset(cdp);
+    if (offset.x === 0 && offset.y === 0) return;
+    await cdp.send("Runtime.evaluate", { expression: "window.scrollTo(0, 0)", returnByValue: true });
+    ctx.cleanup.add("restore-scroll", async () => {
+      await cdp
+        .send("Runtime.evaluate", { expression: `window.scrollTo(${offset.x}, ${offset.y})`, returnByValue: true })
+        .catch(() => undefined);
+    });
+    await sleep(ctx.timeouts.settle);
+  }
+
   async captureInPage(ctx: Context): Promise<Captured> {
     const { jobId, opts, env, timeouts, watch } = ctx;
     const cdp = new DebuggerSession(this.transport, ctx.tabId, timeouts.command);
@@ -85,6 +244,7 @@ export class ChromiumBackend implements CaptureBackend {
     // Drop markers left by an interrupted pick so they cannot leak into this capture.
     await clearStaleHoverMarks(cdp);
     env.log.info(en.logs.attached);
+    ctx.caps = await this.probeCaps(ctx, cdp);
     ctx.cleanup.add("clear-tab-record", async () => env.report(jobId, { tabId: undefined }));
     ctx.cleanup.add("detach-debugger", () => cdp.detach());
     const unsubscribe = this.transport.onDetach((tabId, reason) => {
@@ -144,11 +304,9 @@ export class ChromiumBackend implements CaptureBackend {
       await clearPickerArtifacts(cdp);
       if (watch.aborted()) throw new CaptureError("NAVIGATED");
       if (ctx.detachedReason) throw new CaptureError("DETACHED");
-      const assessment = assessOutput(region.width, region.height, opts.dpr);
-      if (assessment.verdict === "reject") throw new CaptureError("TOO_LARGE", assessment.message);
-      if (assessment.verdict === "confirm" && !opts.confirmLarge) {
-        throw new CaptureError("CONFIRM_REQUIRED", en.errors.CONFIRM_REQUIRED, { pixels: assessment.pixels });
-      }
+      const assessment = assessOutput(region.width, region.height, opts.dpr, ctx.caps);
+      noteLarge(ctx, assessment);
+      gate(assessment, opts.confirmLarge);
       env.log.info(kind === "region" ? en.logs.regionPicked(region.width, region.height) : en.logs.elementPicked);
 
       // Chrome keeps the inspector highlight alive for the lifetime of the debugger attachment —
@@ -170,11 +328,7 @@ export class ChromiumBackend implements CaptureBackend {
       const hovered = await applyPreservedHover(cdp);
       if (hovered > 0) env.log.info(en.logs.hoverPreserved(hovered));
       await sleep(timeouts.settle);
-      const data = await withTimeout(
-        captureRegion(cdp, region, opts.format, opts.quality),
-        timeouts.capture,
-        en.labels.capture,
-      );
+      const data = await this.captureRect(ctx, cdp, region, assessment, opts);
       return { data, expectW: assessment.outW, expectH: assessment.outH };
     }
 
@@ -183,61 +337,62 @@ export class ChromiumBackend implements CaptureBackend {
     if (opts.mode === "viewport") {
       stage(ctx, en.steps.capturing, 4);
       await this.freezeCurrentHover(ctx, cdp);
-      const data = await withTimeout(captureViewport(cdp, opts.format, opts.quality), timeouts.capture, en.labels.capture);
-      return { data, expectW: Math.round(opts.width * opts.dpr), expectH: Math.round(opts.height * opts.dpr) };
+      const assessment = assessOutput(opts.width, opts.height, opts.dpr, ctx.caps);
+      const rect = { x: 0, y: 0, width: opts.width, height: opts.height };
+      if (assessment.singleShot) {
+        const data = await this.singleShotWithRetry(
+          ctx,
+          cdp,
+          rect,
+          assessment,
+          () => withTimeout(captureViewport(cdp, opts.format, opts.quality), timeouts.capture, en.labels.capture),
+          opts,
+          () => this.resetScrollForTiles(ctx, cdp),
+        );
+        return { data, expectW: assessment.outW, expectH: assessment.outH };
+      }
+      await this.resetScrollForTiles(ctx, cdp);
+      const data = await this.captureRect(ctx, cdp, rect, assessment, opts);
+      return { data, expectW: assessment.outW, expectH: assessment.outH };
     }
 
     stage(ctx, en.steps.measuring, 4);
     const cssHeight = Math.ceil((await getContentSize(cdp)).height);
-    const pixels = Math.round(opts.width * opts.dpr) * Math.round(cssHeight * opts.dpr);
-    const outH = Math.round(cssHeight * opts.dpr);
-    // A tall page can be captured in tiles and stitched locally when it exceeds the single-shot cap.
-    // "After the first screen" needs the same path even for a page below that cap: a single
-    // full-page shot cannot keep the first screen and hide only the repeats.
-    const firstScreenSplit = hideAfterFirst && cssHeight > opts.height + 1;
-    if (
-      (outH > LIMITS.maxOutputSide || firstScreenSplit) &&
-      pixels <= LIMITS.maxOutputPixels &&
-      typeof OffscreenCanvas !== "undefined"
-    ) {
-      // The tiled path returns before the normal assessment below; apply the same large-capture
-      // confirmation gate so a 40–100 MP tall page is not silently captured without consent.
-      if (pixels > LIMITS.confirmPixels && !opts.confirmLarge) {
-        throw new CaptureError("CONFIRM_REQUIRED", en.errors.CONFIRM_REQUIRED, { pixels });
+    // The popup has no way to read the page, so the real height is kept for its density menu.
+    // Its width and page URL are kept too: the height only applies to that page at that width.
+    ctx.env.rememberPageHeight?.(ctx.tabId, opts.width, cssHeight, ctx.url);
+    const assessment = assessOutput(opts.width, cssHeight, opts.dpr, ctx.caps);
+    noteLarge(ctx, assessment);
+    gate(assessment, opts.confirmLarge);
+    const options = hideAfterFirst
+      ? {
+        format: opts.format,
+        quality: opts.quality,
+        // One screen first, so a sticky header appears once at the top of the page.
+        firstScreenCssHeight: opts.height,
+        afterFirstScreen: async () => {
+          const undo = await applyHideFixed(cdp);
+          ctx.cleanup.add("restore-fixed", undo);
+          env.log.info(en.logs.fixedHiddenAfterFirst);
+        },
       }
-      stage(ctx, en.steps.capturing, 4);
-      const result = await withTimeout(
-        captureTiledFullPage(cdp, opts.width, cssHeight, opts.dpr, hideAfterFirst
-          ? {
-            // One screen first, so a sticky header appears once at the top of the page.
-            firstScreenCssHeight: opts.height,
-            format: opts.format,
-            quality: opts.quality,
-            afterFirstScreen: async () => {
-              const undo = await applyHideFixed(cdp);
-              ctx.cleanup.add("restore-fixed", undo);
-              env.log.info(en.logs.fixedHiddenAfterFirst);
-            },
-          }
-          : undefined),
-        timeouts.capture * 4,
-        en.labels.capture,
-      );
-      env.log.info(en.logs.tiled(result.tiles));
-      return { data: result.data, expectW: Math.round(opts.width * opts.dpr), expectH: outH };
-    }
-    const assessment = assessOutput(opts.width, cssHeight, opts.dpr);
-    // The controller has already gated viewport mode; full page needs this second gate.
-    if (assessment.verdict === "reject") throw new CaptureError("TOO_LARGE", assessment.message);
-    if (assessment.verdict === "confirm" && !opts.confirmLarge) {
-      throw new CaptureError("CONFIRM_REQUIRED", en.errors.CONFIRM_REQUIRED, { pixels: assessment.pixels });
-    }
+      : { format: opts.format, quality: opts.quality };
     stage(ctx, en.steps.capturing, 4);
-    const data = await withTimeout(
-      captureFullPage(cdp, opts.width, cssHeight, opts.format, opts.quality),
-      timeouts.capture,
-      en.labels.capture,
-    );
+    const fullRect = { x: 0, y: 0, width: opts.width, height: cssHeight };
+    const data = assessment.singleShot && !hideAfterFirst
+      ? await this.singleShotWithRetry(
+        ctx,
+        cdp,
+        fullRect,
+        assessment,
+        () => withTimeout(
+          captureFullPage(cdp, opts.width, cssHeight, opts.format, opts.quality),
+          timeouts.capture,
+          en.labels.capture,
+        ),
+        options,
+      )
+      : await this.captureRect(ctx, cdp, fullRect, assessment, options);
     return { data, expectW: assessment.outW, expectH: assessment.outH };
   }
 }

@@ -11,9 +11,16 @@ export function requireScreenshotData(response: { data?: unknown } | undefined):
   return response.data;
 }
 
-/** quality applies to JPEG only. fromSurface is set explicitly, though the protocol defaults to true. */
+/**
+ * quality applies to JPEG only. fromSurface is set explicitly, though the protocol defaults to true.
+ * optimizeForSpeed picks Chrome's faster encoder and is used for PNG only: a PNG stays lossless
+ * either way, while a JPEG already carries the user's quality value. Chromium's own benchmark
+ * reports about 1.8× faster PNG encoding with it (issues.chromium.org/40242738).
+ */
 function screenshotParams(format: ImageFormat, quality: number): Record<string, unknown> {
-  return format === "jpeg" ? { format, quality, fromSurface: true } : { format, fromSurface: true };
+  return format === "jpeg"
+    ? { format, quality, fromSurface: true }
+    : { format, fromSurface: true, optimizeForSpeed: true };
 }
 
 /** The visible viewport only, at the emulated size. */

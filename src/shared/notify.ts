@@ -35,6 +35,23 @@ export async function notifySaved(downloadId: number, filename: string): Promise
 }
 
 /**
+ * Warns that a shortcut started a large capture. A shortcut has no popup to show the size, time and
+ * memory warning in, so a system notification carries it. Best effort, like every notification.
+ */
+export async function notifyLargeStart(pixels: number): Promise<void> {
+  try {
+    await chrome.notifications.create({
+      type: "basic",
+      iconUrl: chrome.runtime.getURL("icons/icon-48.png"),
+      title: "Spectra Capture — large picture",
+      message: en.logs.largeStart(String(Math.round(pixels / 1e6 * 10) / 10)),
+    });
+  } catch {
+    // A notification is best effort; the capture still runs.
+  }
+}
+
+/**
  * Explains a capture that a keyboard shortcut started but could not finish, since nothing else is
  * visible without the popup. Errors are always reported: the Save notifications switch only
  * controls the confirmation after a save. A notification failure is still never an error.

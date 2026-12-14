@@ -8,7 +8,6 @@
 export {};
 
 import { closeCountdown } from "../shared/auto-close";
-import { base64ToBlob } from "../shared/base64";
 import { saveBlob } from "../shared/download-wait";
 import { applyMotionPreference } from "../shared/motion-pref";
 import { el } from "../shared/dom";
@@ -150,7 +149,7 @@ async function init(): Promise<void> {
   }
 
   try {
-    blob = base64ToBlob(pending.base64, pending.mime);
+    blob = pending.blob;
     thumbUrl = URL.createObjectURL(blob);
     thumb.src = thumbUrl;
     thumb.hidden = false;

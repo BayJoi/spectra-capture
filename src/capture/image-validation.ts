@@ -77,8 +77,10 @@ export function checkDimensions(info: ImageInfo | null, expectedW: number, expec
   if (!info || info.width < 1 || info.height < 1) return { ok: false, reason: en.logs.headerUnreadable };
   const dw = Math.abs(info.width - expectedW);
   const dh = Math.abs(info.height - expectedH);
-  const tolW = Math.max(2, Math.ceil(expectedW * 0.002));
-  const tolH = Math.max(2, Math.ceil(expectedH * 0.002));
+  // A stitched grid can be off by a pixel per tile edge; 0.05% is far smaller than any real crop
+  // but larger than that rounding, so a genuine missing band is still refused.
+  const tolW = Math.max(2, Math.ceil(expectedW * 0.0005));
+  const tolH = Math.max(2, Math.ceil(expectedH * 0.0005));
   if (dw > tolW || dh > tolH) {
     return { ok: false, reason: en.logs.sizeMismatch(info.width, info.height, expectedW, expectedH) };
   }

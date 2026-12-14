@@ -1,16 +1,18 @@
 import { en } from "../i18n/en";
 import { el, onResize } from "../shared/dom";
 import { chromeKv } from "../shared/kv";
+import { PAGE_HEIGHT_KEY, documentUrl, readPageHeight } from "../shared/page-height";
 import { JOB_KEY, LOGS_KEY, appendLogEntries, readJob } from "../shared/job-store";
 import { createLogger, makeEntry, type Logger } from "../shared/log";
 import type { StartRequest, StartResponse, TargetTab } from "../shared/messages";
 import { classifyUrl, unsupportedErrorCode } from "../shared/urls";
-import { DPR_OPTIONS, isDelay, isDpr, isFilenameStyle, type CaptureMode, type Dpr, type Delay, type JobState, type LogEntry, type Prefs, type SizePreset } from "../shared/types";
+import { DPR_LADDER, isDelay, isDpr, isFilenameStyle, type CaptureMode, type Dpr, type Delay, type JobState, type LogEntry, type Prefs, type SizePreset } from "../shared/types";
+import { capsForDevice, deviceMemory, type Caps } from "../shared/caps";
 import { DEFAULT_PREFS, PREFS_KEY, loadPrefs, resetPrefs, savePrefs } from "../settings/settings-store";
 import { ALL_PRESETS, DEVICE_PRESETS, RESOLUTION_PRESETS, addSavedSize, monitorPreset, removeSavedSize } from "../settings/presets";
 import { FREE, RATIOS, heightFor, isRatioId, ratioOfSize, widthFor } from "../validation/ratios";
 import { buildFilename } from "../validation/filename";
-import { allowedDprs, assessOutput, LIMITS, toMegapixels, validateCaptureOptions, validateRequest, type FieldKey } from "../validation/dimensions";
+import { allowedDprs, assessOutput, densityChoices, densityHeight, highestDpr, limitReason, LIMITS, toMegapixels, validateCaptureOptions, validateRequest, type FieldKey } from "../validation/dimensions";
 import { ConsolePanel } from "./console-panel";
 import { createBackdrop, type Backdrop } from "./backdrop";
 import { Dropdown } from "./dropdown";
@@ -65,6 +67,8 @@ const captureBtn = el<HTMLButtonElement>("capture");
 const captureLabel = el<HTMLElement>("capture-label");
 const zoomWarning = el<HTMLElement>("zoom-warning");
 const zoomWarningText = el<HTMLElement>("zoom-warning-text");
+const captureWarning = el<HTMLElement>("capture-warning");
+const captureWarningText = el<HTMLElement>("capture-warning-text");
 const zoomResetBtn = el<HTMLButtonElement>("zoom-reset");
 const fullPageHint = el<HTMLElement>("fullpage-hint");
 const progressCells = Array.from(el("progress").children) as HTMLElement[];
@@ -94,6 +98,8 @@ const fieldNodes: Record<FieldKey, HTMLInputElement | HTMLSelectElement | null> 
 };
 
 let prefs: Prefs = DEFAULT_PREFS;
+/** What this machine can capture. Read once: the RAM estimate does not change while the popup is open. */
+const caps: Caps = capsForDevice(deviceMemory());
 /** The dynamic "Monitor" preset, built once from window.screen when the popup opens. */
 let monitorEntry: SizePreset | null = null;
 /** The density the user actually chose. Kept separate from the displayed value, which may be
@@ -112,6 +118,16 @@ let pendingSave = false;
 /** The page the name preview is based on, read once on open. Never stored. */
 let targetUrl = "";
 let targetTitle = "";
+/** The Full-page height the worker measured for this tab at this width. Null uses the estimate. */
+let pageHeight: number | null = null;
+/** The width `pageHeight` belongs to. A height measured at another width must not be used. */
+let pageHeightWidth: number | null = null;
+/** True while a height read is running, so a burst of changes probes only once. */
+let measuringPage = false;
+/** The tab whose remembered height the popup is using, so a navigation of that tab can drop it. */
+let watchedTabId: number | null = null;
+/** That tab's URL when the height was read. It is never stored; a hash change keeps the document. */
+let watchedUrl = "";
 
 const backdrop: Backdrop | null = createBackdrop(el<HTMLCanvasElement>("backdrop"));
 
@@ -358,15 +374,38 @@ function renderDensity(): void {
   const w = toInt(widthInput.value);
   const h = toInt(heightInput.value) ?? 0;
   const mode = currentMode();
-  const allowed = new Set<number>(mode === "region" || mode === "element" || w === null
-    ? DPR_OPTIONS
-    : allowedDprs(w, h, mode));
-  for (const option of dprSelect.options) option.disabled = !allowed.has(Number(option.value));
-  const highest = allowed.size > 0 ? Math.max(...allowed) : DPR_OPTIONS[0];
+  // The list follows the size: the ladder plus a computed top row such as "Max 13.5×".
+  const choices = w === null ? [...DPR_LADDER] : densityChoices(w, h, mode, caps, pageHeight);
+  const signature = choices.join(",");
+  if (dprSelect.dataset.choices !== signature) {
+    dprSelect.dataset.choices = signature;
+    dprSelect.replaceChildren(...choices.map((dpr) => option(String(dpr), `${dpr}×`)));
+  }
+  const allowed = new Set<number>(w === null ? choices : allowedDprs(w, h, mode, caps, pageHeight));
+  for (const node of dprSelect.options) node.disabled = !allowed.has(Number(node.value));
+  const highest = w === null ? Math.max(...choices) : highestDpr(w, h, mode, caps, pageHeight);
   // Show the user's chosen density whenever this size/mode allows it. If it does not, show the
   // highest valid one — but never overwrite `desiredDpr`, so switching back restores their choice.
-  dprSelect.value = String(allowed.has(desiredDpr) ? desiredDpr : highest);
-  dprHint.textContent = highest < 3 ? en.ui.maxDensity(String(highest)) : "";
+  const shown = allowed.size === 0 ? 1 : allowed.has(desiredDpr) ? desiredDpr : highest;
+  dprSelect.value = String(shown);
+  // An Area or Element pick is bounded by the viewport, so its list and hint use that size.
+  if (w === null) {
+    dprHint.textContent = "";
+    return;
+  }
+  const cause = limitReason(w, densityHeight(h, mode, pageHeight), caps);
+  const causeText = cause === "canvas"
+    ? en.ui.limitCanvas
+    : en.ui.limitMemory(String(toMegapixels(caps.maxPixels)));
+  if (allowed.size === 0) {
+    // Not one option fits, so every density is greyed out. Say why instead of naming a highest one.
+    dprHint.textContent = en.ui.densityNone(causeText);
+    return;
+  }
+  // Say when the shown value is not the one the user chose: the menu adjusted it to fit.
+  dprHint.textContent = shown !== desiredDpr
+    ? en.ui.densityAdjusted(String(desiredDpr), String(shown), causeText)
+    : en.ui.maxDensity(String(highest), causeText);
 }
 
 /** Draws the shape of the current size inside the viewfinder. */
@@ -409,18 +448,21 @@ function renderSizeInfo(): void {
     return;
   }
   if (o.mode === "fullpage") {
-    const estimate = assessOutput(o.width, LIMITS.fullPageEstimateHeight, o.dpr);
+    const estimate = assessOutput(o.width, densityHeight(o.height, "fullpage", pageHeight), o.dpr, caps);
     cancelCountUp(estMp);
     estPx.textContent = en.ui.estimateFull(Math.round(o.width * o.dpr));
     estMp.textContent = "";
     delete estMp.dataset.value;
-    fullPageHint.textContent = en.ui.fullPageBudget(String(toMegapixels(estimate.pixels)));
+    fullPageHint.textContent = en.ui.fullPageBudget(
+      String(toMegapixels(estimate.pixels)),
+      pageHeight === null ? undefined : String(pageHeight),
+    );
     fullPageHint.hidden = false;
     receiptValue.textContent = en.ui.receiptFull(Math.round(o.width * o.dpr), format, dpr);
     return;
   }
   fullPageHint.hidden = true;
-  const a = assessOutput(o.width, o.height, o.dpr);
+  const a = assessOutput(o.width, o.height, o.dpr, caps);
   estPx.textContent = en.ui.estimateSize(a.outW, a.outH);
   receiptValue.textContent = en.ui.receipt(a.outW, a.outH, format, dpr);
   const mp = toMegapixels(a.pixels);
@@ -430,11 +472,39 @@ function renderSizeInfo(): void {
   }
 }
 
+/**
+ * The time-and-memory warning for a large picture. It is information, not a gate: the capture
+ * button still asks for one confirmation, and this line says what the wait can be.
+ */
+function renderCaptureWarning(): void {
+  const checked = validateCaptureOptions(readForm());
+  if (!checked.ok) {
+    captureWarning.hidden = true;
+    return;
+  }
+  const o = checked.value;
+  const estimateHeight = densityHeight(o.height, o.mode, pageHeight);
+  const assessment = assessOutput(o.width, estimateHeight, o.dpr, caps);
+  if (assessment.verdict !== "confirm") {
+    captureWarning.hidden = true;
+    return;
+  }
+  // Measured on a fast desktop (development/tests/e2e/measure-capture.e2e.ts): about 55 MP/s for a
+  // plain page, 10–14 MP/s for a photo-heavy page and about 5 MP/s for random noise, because PNG
+  // rewriting, not the screenshot, is the slow part and it grows with the picture's detail. The
+  // line gives the 10 MP/s time and twice that as the bound for a detailed page.
+  const seconds = Math.max(3, Math.ceil(assessment.pixels / 10_000_000));
+  const longest = seconds * 2;
+  captureWarningText.textContent = en.ui.largeWarning(String(toMegapixels(assessment.pixels)), String(seconds), String(longest));
+  captureWarning.hidden = false;
+}
+
 /** Runs after any change to a size, density, mode or ratio. */
 function renderAll(): void {
   renderDensity();
   renderRatioShape();
   renderSizeInfo();
+  renderCaptureWarning();
   syncPresetSelect();
   syncSubOptions();
   renderNamePreview();
@@ -446,7 +516,7 @@ function renderAll(): void {
 function commit(): void {
   if (job?.status === "needs-confirm") confirmDismissed = true;
   awaitingConfirm = false;
-  const checked = validateRequest(readForm());
+  const checked = validateRequest(readForm(), caps, pageHeight);
   if (checked.ok) {
     markInvalid([]);
   } else {
@@ -455,6 +525,8 @@ function commit(): void {
   }
   renderAll();
   renderJob();
+  // Full page depends on a height the user cannot type, so the real one is read again.
+  void measurePageHeight();
 }
 
 function onModeChange(): void {
@@ -562,7 +634,7 @@ function onSizeKey(input: HTMLInputElement, event: KeyboardEvent): void {
 /** Accepts "1920x1080" or "1920×1080@2" pasted into either size field. */
 function onSizePaste(event: ClipboardEvent): void {
   const text = (event.clipboardData?.getData("text") ?? "").trim();
-  const match = /^(\d{2,5})\s*[x×]\s*(\d{2,5})(?:\s*@\s*(1|1\.5|2|3))?$/.exec(text);
+  const match = /^(\d{2,5})\s*[x×]\s*(\d{2,5})(?:\s*@\s*(\d{1,2}(?:\.\d)?))?$/.exec(text);
   if (!match) return;
   const width = Number(match[1]);
   const height = Number(match[2]);
@@ -645,7 +717,7 @@ function onMotionChange(): void {
 }
 
 async function onSaveSize(): Promise<void> {
-  const checked = validateRequest(readForm());
+  const checked = validateRequest(readForm(), caps, pageHeight);
   if (!checked.ok) {
     markInvalid(checked.fields, checked.message);
     log.warn(checked.message);
@@ -698,6 +770,87 @@ async function resolveTargetTab(): Promise<TargetTab | undefined> {
   return toTarget(active);
 }
 
+/**
+ * Uses the Full-page height the worker measured for this tab at the width in the form. The popup
+ * cannot read the page itself, so before the first Full-page capture the fixed estimate is used.
+ * Document height depends on width, so a record from another width is ignored and left stale: the
+ * estimate is used until a capture at this width measures the page again. A record is never altered
+ * here, so switching back to the old width uses it again.
+ */
+/** Forgets the height in the form, without touching the stored record. */
+function clearPageHeight(): void {
+  if (pageHeight === null && pageHeightWidth === null) return;
+  pageHeight = null;
+  pageHeightWidth = null;
+  renderSizeInfo();
+  renderDensity();
+  renderCaptureWarning();
+}
+
+async function measurePageHeight(): Promise<void> {
+  if (currentMode() !== "fullpage" || measuringPage) return;
+  const width = toInt(widthInput.value);
+  // No usable width: this form cannot match any record, so the estimate is used.
+  if (width === null) {
+    clearPageHeight();
+    return;
+  }
+  measuringPage = true;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (typeof tab?.id !== "number") return;
+    watchedTabId = tab.id;
+    watchedUrl = tab.url ?? targetUrl;
+    const remembered = await readPageHeight(session, tab.id, width, tab.url ?? targetUrl);
+    // The width may have changed while the read was in flight; that answer is for the old width.
+    if (toInt(widthInput.value) !== width) return;
+    if (remembered === pageHeight && pageHeightWidth === width) return;
+    pageHeight = remembered;
+    pageHeightWidth = remembered === null ? null : width;
+    if (remembered !== null) log.info(en.ui.pageHeight(String(remembered)));
+    renderSizeInfo();
+    renderDensity();
+    renderCaptureWarning();
+  } catch {
+    // A storage failure only means the fixed estimate stays; it never blocks the popup.
+  } finally {
+    measuringPage = false;
+    // A width change during the read was skipped above, so read again for the new width.
+    if (toInt(widthInput.value) !== width) void measurePageHeight();
+  }
+}
+
+/**
+ * Drops the remembered height and its record: the page that was measured is no longer the page on
+ * screen (a new document, or the same URL loaded again with new content).
+ */
+function forgetPageHeight(): void {
+  watchedTabId = null;
+  clearPageHeight();
+  void chrome.storage.session.remove(PAGE_HEIGHT_KEY).catch(() => undefined);
+}
+
+/**
+ * A tab that starts loading a document is no longer the page that was measured, so the remembered
+ * height is dropped at once instead of waiting for the next field edit. The URL separates the
+ * cases: another document, the same URL loaded again (a reload, which may change the page's height),
+ * or the same document scrolled to an anchor, which keeps its height. The stored record goes too, or
+ * the next read would offer the old page's height again.
+ */
+chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
+  if (tabId !== watchedTabId) return;
+  const url = changeInfo.url;
+  if (typeof url === "string") {
+    // Another document.
+    if (documentUrl(url) !== documentUrl(watchedUrl)) forgetPageHeight();
+    // The same URL loaded again is a reload; a URL that differs only after the `#` keeps the height.
+    else if (url === watchedUrl) forgetPageHeight();
+    return;
+  }
+  // No URL in the event: a reload of the same document (a fragment change sends its URL).
+  if (changeInfo.status === "loading") forgetPageHeight();
+});
+
 /** Same classification as the worker gate, shared via src/shared/urls.ts. */
 function unsupportedReason(url?: string): string | null {
   if (classifyUrl(url) === "none") return en.errors.NO_ACTIVE_TAB;
@@ -721,7 +874,7 @@ function showZoomWarning(target?: TargetTab): void {
 async function onCapture(): Promise<void> {
   const confirmLarge = awaitingConfirm;
   confirmDismissed = false;
-  const checked = validateRequest({ ...readForm(), confirmLarge });
+  const checked = validateRequest({ ...readForm(), confirmLarge }, caps, pageHeight);
   if (!checked.ok) {
     markInvalid(checked.fields, checked.message);
     log.warn(checked.message);
@@ -903,6 +1056,15 @@ function wire(): void {
   qualityInput.addEventListener("input", renderAll);
   motionBox.addEventListener("change", onMotionChange);
   captureBtn.addEventListener("click", () => void onCapture());
+  // Enter starts a capture from anywhere that is not a field or a control of its own.
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.defaultPrevented || event.altKey || event.shiftKey) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("input, textarea, select, button, a, [contenteditable='true']")) return;
+    if (captureBtn.disabled) return;
+    event.preventDefault();
+    captureBtn.click();
+  });
   zoomResetBtn.addEventListener("click", () => void (async () => {
     if (typeof zoomTargetId !== "number") return;
     try {
@@ -988,6 +1150,8 @@ async function init(): Promise<void> {
   });
   void renderShortcuts();
   applyPrefs(prefs);
+  // A saved Full-page mode needs its height now; other modes read it when they are chosen.
+  void measurePageHeight();
   job = await readJob(session);
   const stored = (await session.get(LOGS_KEY))[LOGS_KEY];
   swLogs = Array.isArray(stored) ? (stored as LogEntry[]) : [];

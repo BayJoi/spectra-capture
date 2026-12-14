@@ -6,7 +6,7 @@ The extension is produced from one source tree with Bun. The capture pipeline, v
 
 | Command | Output | Description |
 | --- | --- | --- |
-| `bun run build:user` | `dist/` | Default: build + standalone validation, no dependencies |
+| `bun run build:user` | `dist/` | Release build: build + standalone validation, no dependencies |
 | `bun run build` | `dist/` | Build step only (validation runs inside the build) |
 | `bun run check` | `dist/` | Typecheck, unit tests and build |
 | `bun run verify` | `dist/` | Typecheck, unit tests, validated build and all Playwright suites |

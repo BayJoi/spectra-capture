@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Density bands</title>
+    <style>
+      html, body { margin: 0; padding: 0; overflow: hidden; background: #000; }
+      #bands {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100vh;
+        /* Nearest-neighbour, so one CSS row is a solid block of device rows at any density. */
+        image-rendering: pixelated;
+      }
+      /* Labels every 100 CSS px: a repeated or missing band shows as a duplicated or skipped number. */
+      .label {
+        position: absolute;
+        left: 16px;
+        padding: 2px 8px;
+        background: #fff;
+        color: #000;
+        font: 700 40px/1.1 Arial, sans-serif;
+        letter-spacing: 1px;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="bands"></canvas>
+    <script>
+      const canvas = document.getElementById("bands");
+      const ctx = canvas.getContext("2d", { alpha: false });
+
+      /**
+       * One CSS row per colour. The row index is encoded in red and green, so any row of the
+       * stitched image can be checked against the CSS row it should show.
+       */
+      function draw() {
+        const width = Math.max(1, window.innerWidth);
+        const height = Math.max(1, window.innerHeight);
+        canvas.width = width;
+        canvas.height = height;
+        const image = ctx.createImageData(width, height);
+        for (let y = 0; y < height; y++) {
+          const r = y & 255;
+          const g = (y >> 8) & 255;
+          for (let x = 0; x < width; x++) {
+            const i = (y * width + x) * 4;
+            image.data[i] = r;
+            image.data[i + 1] = g;
+            image.data[i + 2] = 64;
+            image.data[i + 3] = 255;
+          }
+        }
+        ctx.putImageData(image, 0, 0);
+        for (const node of document.querySelectorAll(".label")) node.remove();
+        for (let y = 0; y < height; y += 100) {
+          const label = document.createElement("div");
+          label.className = "label";
+          label.style.top = `${y}px`;
+          label.textContent = String(y);
+          document.body.append(label);
+        }
+        document.title = `Density bands ${width}×${height}`;
+      }
+
+      draw();
+      addEventListener("resize", draw);
+    </script>
+  </body>
+</html>

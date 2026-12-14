@@ -58,6 +58,23 @@ async function main(): Promise<void> {
     await detail(".check-row", "options-checkboxes.png");
     await detail(".receipt", "receipt.png");
 
+    // Full page has no height to type, so it is the only mode with a measured height to name. The
+    // Output page shows the density menu for it; the Size page names the height under the viewfinder.
+    await popup.evaluate(() => {
+      const radio = document.querySelector('#mode input[value="fullpage"]') as HTMLInputElement;
+      radio.checked = true;
+      radio.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await Bun.sleep(500);
+    await frame.screenshot({ path: join(out, "fullpage-menu.png"), scale: "css" });
+    // The height hint sits under the viewfinder, below the fold at 600 px, so scroll to it and crop
+    // the group that holds both: the text is the point of this shot.
+    await popup.click("#tab-1");
+    await Bun.sleep(500);
+    await popup.locator("#fullpage-hint").scrollIntoViewIfNeeded();
+    await Bun.sleep(200);
+    await detail(".group:has(#fullpage-hint)", "fullpage-hint.png");
+
     await popup.click("#tab-3");
     await Bun.sleep(650);
     await frame.screenshot({ path: join(out, "popup-settings.png"), scale: "css" });
@@ -159,6 +176,11 @@ async function main(): Promise<void> {
     await guide.evaluate(() => window.scrollTo(0, 760));
     await Bun.sleep(900);
     await guide.screenshot({ path: join(out, "guide-sections.png") });
+    // The rule for a remembered height and a reload is in the density note of section 03, which no
+    // other guide view reaches, so scroll to that note and shoot it.
+    await guide.locator("#size p.note", { hasText: "Full page uses the height" }).scrollIntoViewIfNeeded();
+    await Bun.sleep(700);
+    await guide.screenshot({ path: join(out, "guide-height-rule.png") });
 
     // Interactive picker shots: run the exact overlay expressions on a real page, capture the UI,
     // then cancel so they never leave anything behind.

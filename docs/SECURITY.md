@@ -1,4 +1,4 @@
-# Security and privacy (version 0.8.2)
+# Security and privacy (version 0.10.0)
 
 ## Summary
 
@@ -17,7 +17,7 @@
 | `debugger` | Sets the viewport and takes the picture. |
 | `offscreen` | Creates a temporary blob URL for the download. |
 | `downloads` | Saves the picture and reports failures. We never request `downloads.open`. |
-| `storage` | Settings (local) and the job/console record (session). |
+| `storage` | Settings (local); the job/console record and the last Full-page height with the page URL, without its `#` (session, cleared when the browser closes). |
 | `notifications` | Best-effort confirmation that a screenshot was saved. The permission stays declared, but the notification is only shown when the user leaves "Save notifications" on in the Settings tab; the worker reads that preference before creating it. |
 | `tabs` | Reads each tab's URL/title/favicon metadata so the target page can be identified reliably. No page content. |
 | — (`commands`) | Five keyboard shortcuts, declared in the manifest; four carry a suggested key, since Chrome allows no more. The key needs no permission; pressing it counts as a user gesture and starts the same validated job. |
@@ -46,10 +46,10 @@
 - **Detaching someone else's session.** We detach only sessions we attached ourselves; a browser detach clears the recorded tab.
 - **Navigation during capture.** `watchTabNavigation()` flags a new `loading` status and the job is discarded rather than saved against the wrong page.
 - **Worker restart mid-job (audit finding F1, medium, fixed).** MV3 service workers can unload mid-capture. The job records the attached tab; on the next wake `recover()` detaches the debugger for the recorded tab and marks the job `INTERRUPTED`.
-- **Oversized output.** `assessOutput()` gates before viewport work and after full-page or region measurement; >40 MP needs confirmation, >100 MP is refused. A keyboard shortcut counts as that confirmation — no popup is open to send a second press — while the hard 100 MP limit still applies to it. Very tall pages are captured as bounded slices and stitched locally instead of relying on one compositor capture.
+- **Oversized output.** `assessOutput()` gates before viewport work and after full-page or region measurement. The budget follows the RAM the browser reports (about 12.5 million pixels per GB, with a 25 MP floor) and is capped by the browser's canvas at 32 767 px per side and 268 435 456 px in total. Above 40 MP, or above 40% of the budget, the user must confirm. A keyboard shortcut counts as that confirmation — no popup is open to send a second press — while the same budget still applies to it. Very tall pages are captured as bounded slices and stitched locally instead of relying on one compositor capture.
 - **Interactive selection.** The picker is a fixed-expression overlay injected through the existing CDP session. It uses `pointer-events:none` so it cannot intercept page input, restores the cursor, and removes itself before capture — including all window listeners (the area picker's `pointerdown` handler cancels the default action, so leaving it attached would suppress text selection until refresh). A fresh debugger session takes the final image, so no CDP highlight or overlay animation can be baked in. The user can cancel with Escape; the job is cleaned up and no file is written. The only values interpolated into the expression are booleans from the user's own settings; no page data is ever read into it.
 - **Page effects are temporary.** Sticky-element changes are undone in the cleanup stack, and restored after an event-page restart via the recorded job. A capture never leaves the page altered.
-- **Corrupt or empty image.** PNG/JPEG headers are parsed and dimensions compared with the expected size (0.2% tolerance) before saving.
+- **Corrupt or empty image.** PNG/JPEG headers are parsed and dimensions compared with the expected size (0.05% tolerance, at least 2 px) before saving.
 - **Path traversal in filenames or folders.** `sanitizeFilenamePart()` keeps only `[A-Za-z0-9_-]`; `sanitizeFolderName()` removes separators and control characters and strips edge dots, and `safeDownloadPath()` rebuilds a stored path segment by segment before a download. The site style adds the host and title only on request.
 - **A shortcut captures without the popup.** The same gates run: restricted pages are refused, a busy worker is reported, and a failure is explained with a notification because no Console is open. A shortcut can never bypass validation, and cannot grant itself access to a page the popup could not capture.
 - **Sticky-element hiding.** Undo is registered the moment the change is made — including between the slices of a Full page capture — so a failure or cancellation still restores the page.

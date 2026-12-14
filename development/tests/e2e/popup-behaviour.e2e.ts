@@ -55,8 +55,120 @@ const sixK = await page<{ w: string; h: string; dpr: string; ratio: string; estP
 check("6K preset fills 6144 × 3456 at 1×", sixK.w === "6144" && sixK.h === "3456" && sixK.dpr === "1", `${sixK.w} × ${sixK.h} @${sixK.dpr}×`);
 check("6K preset selects the ratio it matches exactly (16:9)", sixK.ratio === "16:9", `ratio ${sixK.ratio}`);
 check("6K shows the output size and megapixels", sixK.estPx.includes("6144 × 3456 px") && sixK.mp.includes("21.2"), `${sixK.estPx}${sixK.mp}`);
-check("at 6K, 3× is greyed out (it would exceed the per-side limit)", sixK.disabled3x === true, `3× disabled=${sixK.disabled3x}`);
+// 6K at 3× is 18 432 × 10 368 (191 MP): inside the canvas, so it is tiled, not refused.
+check("at 6K, 3× stays available because the picture is tiled", sixK.disabled3x === false, `3× disabled=${sixK.disabled3x}`);
 check("at 6K, 2× stays available (it needs confirmation, not refusal)", sixK.disabled2x === false, `2× disabled=${sixK.disabled2x}`);
+// 8K at 3× is 23 040 × 12 960 (298 MP), past the 268 MP canvas, so it must be greyed out.
+await page(`const w = document.getElementById('width'); w.value = '7680'; w.dispatchEvent(new Event('change')); const h = document.getElementById('height'); h.value = '4320'; h.dispatchEvent(new Event('change')); return {};`);
+await pause(300);
+const eightK = await page<{ disabled3x: boolean; disabled2x: boolean }>(`
+  return {
+    disabled3x: [...document.getElementById('dpr').options].find(o => o.value === '3').disabled,
+    disabled2x: [...document.getElementById('dpr').options].find(o => o.value === '2').disabled,
+  };`);
+check("at 8K, 3× is greyed out (298 MP is past the canvas)", eightK.disabled3x === true, `3× disabled=${eightK.disabled3x}`);
+check("at 8K, 2× stays available (133 MP)", eightK.disabled2x === false, `2× disabled=${eightK.disabled2x}`);
+
+// A small viewport is limited by the machine, not by a fixed 16× ceiling.
+await page(`const r = document.getElementById('ratio'); r.value = 'free'; r.dispatchEvent(new Event('change')); return {};`);
+await page(`const w = document.getElementById('width'); w.value = '390'; w.dispatchEvent(new Event('change')); const h = document.getElementById('height'); h.value = '844'; h.dispatchEvent(new Event('change')); return {};`);
+await pause(300);
+const small = await page<{ highest: number; hint: string }>(`
+  const options = [...document.getElementById('dpr').options].filter(o => !o.disabled).map(o => Number(o.value));
+  return { highest: Math.max(...options), hint: document.getElementById('dpr-hint').textContent };`);
+check("a phone viewport reaches past 16×", small.highest > 16, `highest ${small.highest}×`);
+check("the hint names the machine's limit", /machine|canvas/.test(small.hint), small.hint);
+
+// Area and Element have no size until the pick. The viewport is the upper bound, so the same high
+// densities must be selectable in those modes too.
+async function pickMode(mode: string): Promise<{ highest: number; hint: string }> {
+  await page(`const m = document.querySelector('input[name="mode"][value="${mode}"]'); m.checked = true; m.dispatchEvent(new Event('change')); return {};`);
+  await pause(300);
+  return page<{ highest: number; hint: string }>(`
+    const options = [...document.getElementById('dpr').options].filter(o => !o.disabled).map(o => Number(o.value));
+    return { highest: Math.max(...options), hint: document.getElementById('dpr-hint').textContent };`);
+}
+for (const mode of ["region", "element"]) {
+  const picked = await pickMode(mode);
+  check(`${mode} mode offers the viewport's high densities`, picked.highest > 16, `highest ${picked.highest}×`);
+  check(`${mode} mode still explains the limit`, /machine|canvas/.test(picked.hint), picked.hint);
+}
+await pickMode("viewport");
+
+// A large picture warns about time and memory before the user starts it.
+// The warning follows the density, not the size alone: 1× at this size is small, 28.5× is not.
+await page(`const d = document.getElementById('dpr'); d.value = '28.5'; d.dispatchEvent(new Event('change')); return {};`);
+await pause(300);
+const largeWarn = await page<{ shown: boolean; text: string }>(`
+  const box = document.getElementById('capture-warning');
+  return { shown: !box.hidden, text: document.getElementById('capture-warning-text').textContent };`);
+check("a large picture shows a time-and-memory warning",
+  largeWarn.shown && /MP/.test(largeWarn.text) && /memory/.test(largeWarn.text), largeWarn.text);
+// 267.4 MP at 10 MP/s is 27 s, so the bound for a detailed page is 54 s.
+check("the warning gives a time and a longer time for a detailed page",
+  /about 27 s/.test(largeWarn.text) && /up to 54 s/.test(largeWarn.text) && /detailed page/.test(largeWarn.text),
+  largeWarn.text);
+await page(`const w = document.getElementById('width'); w.value = '800'; w.dispatchEvent(new Event('change')); const h = document.getElementById('height'); h.value = '600'; h.dispatchEvent(new Event('change')); const d = document.getElementById('dpr'); d.value = '1'; d.dispatchEvent(new Event('change')); return {};`);
+await pause(300);
+const smallWarn = await page<boolean>(`return document.getElementById('capture-warning').hidden;`);
+check("a normal picture shows no such warning", smallWarn === true, `hidden=${smallWarn}`);
+await page(`const w = document.getElementById('width'); w.value = '390'; w.dispatchEvent(new Event('change')); const h = document.getElementById('height'); h.value = '844'; h.dispatchEvent(new Event('change')); return {};`);
+await pause(300);
+
+// A density that no longer fits is adjusted by the menu, and the hint says so.
+await page(`const d = document.getElementById('dpr'); d.value = '1.5'; d.dispatchEvent(new Event('change')); return {};`);
+await page(`const w = document.getElementById('width'); w.value = '16384'; w.dispatchEvent(new Event('change')); const h = document.getElementById('height'); h.value = '16384'; h.dispatchEvent(new Event('change')); return {};`);
+await pause(300);
+const adjusted = await page<{ value: string; hint: string }>(`
+  return { value: document.getElementById('dpr').value, hint: document.getElementById('dpr-hint').textContent };`);
+check("a density that no longer fits is adjusted to one that does", adjusted.value === "1", `shows ${adjusted.value}×`);
+check("the adjustment is explained in the hint", adjusted.hint.includes("does not fit"), adjusted.hint);
+
+// Every mode × size: the density list is ascending, has no gap, and the hint names its top.
+type Menu = { values: number[]; enabled: number[]; shown: string; hint: string };
+async function densityMenu(mode: string, width: number, height: number): Promise<Menu> {
+  await page(`const put=(id,v)=>{const n=document.getElementById(id);n.value=v;n.dispatchEvent(new Event('input',{bubbles:true}));n.dispatchEvent(new Event('change',{bubbles:true}));};
+    const r=document.getElementById('ratio'); r.value='free'; r.dispatchEvent(new Event('change',{bubbles:true}));
+    const m=document.querySelector('#mode input[value="${mode}"]'); m.checked=true; m.dispatchEvent(new Event('change',{bubbles:true}));
+    put('width','${width}'); put('height','${height}'); return {};`);
+  await pause(350);
+  return page<Menu>(`const s=document.getElementById('dpr');
+    const options=[...s.options];
+    return { values: options.map(o=>Number(o.value)),
+      enabled: options.filter(o=>!o.disabled).map(o=>Number(o.value)),
+      shown: s.value, hint: document.getElementById('dpr-hint').textContent };`);
+}
+
+const densityProblems: string[] = [];
+const menuSizes = [[800, 600], [1366, 768], [1920, 1080], [3840, 2160]] as const;
+const viewportTop: Record<string, number> = {};
+for (const mode of ["viewport", "fullpage", "region", "element"] as const) {
+  for (const [w, h] of menuSizes) {
+    const menu = await densityMenu(mode, w, h);
+    const last = menu.enabled.length > 0 ? menu.enabled[menu.enabled.length - 1] : undefined;
+    const top = typeof last === "number" ? last : 0;
+    const label = `${mode} ${w}×${h}`;
+    if (!menu.values.every((v, i) => i === 0 || v > (menu.values[i - 1] ?? -1))) {
+      densityProblems.push(`${label}: not ascending (${menu.values.join(", ")})`);
+    }
+    // Enabled options are a prefix: a greyed one never sits below an enabled one.
+    if (!menu.values.every((v) => (v <= top) === menu.enabled.includes(v))) {
+      densityProblems.push(`${label}: gap in the list (enabled ${menu.enabled.join(", ")})`);
+    }
+    if (top === 0) densityProblems.push(`${label}: no density offered`);
+    if (Number(menu.shown) > top) densityProblems.push(`${label}: shows ${menu.shown}×, top is ${top}×`);
+    if (!menu.hint.includes(`${top}×`)) densityProblems.push(`${label}: hint does not name ${top}× (${menu.hint})`);
+    if (mode === "viewport") viewportTop[`${w}x${h}`] = top;
+    if (mode === "fullpage" && top > (viewportTop[`${w}x${h}`] ?? 0)) {
+      densityProblems.push(`${label}: full page offers more than the visible area`);
+    }
+    if ((mode === "region" || mode === "element") && top !== viewportTop[`${w}x${h}`]) {
+      densityProblems.push(`${label}: ${top}× but the viewport allows ${viewportTop[`${w}x${h}`]}×`);
+    }
+  }
+}
+check("every mode offers an unbroken, ascending density list that the hint explains",
+  densityProblems.length === 0, densityProblems.join("; ") || "4 modes × 4 sizes");
 
 // 2. Every built-in preset is accepted by the popup (no pixel-limit error).
 const presetIds = await page<string[]>(`return [...document.getElementById('preset').options].map(o => o.value).filter(v => v !== 'custom');`);

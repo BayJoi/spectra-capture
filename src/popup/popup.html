@@ -86,12 +86,8 @@
           <div class="group row-3">
             <div class="field">
               <span class="flabel" id="l-dpr" data-i18n="ui.density"></span>
-              <select id="dpr" class="dd-source" aria-labelledby="l-dpr">
-                <option value="1">1×</option>
-                <option value="1.5">1.5×</option>
-                <option value="2">2×</option>
-                <option value="3">3×</option>
-              </select>
+              <!-- Filled from the density ladder and the computed maximum for the chosen size. -->
+              <select id="dpr" class="dd-source" aria-labelledby="l-dpr"></select>
             </div>
             <div class="field">
               <span class="flabel" id="l-format" data-i18n="ui.format"></span>
@@ -234,6 +230,9 @@
         <div class="zoom-warning" id="zoom-warning" hidden>
           <span id="zoom-warning-text"></span>
           <button type="button" class="ghost" id="zoom-reset" data-i18n="ui.zoomReset"></button>
+        </div>
+        <div class="zoom-warning" id="capture-warning" hidden>
+          <span id="capture-warning-text"></span>
         </div>
         <button type="button" class="primary" id="capture">
           <span class="btn-label" id="capture-label" data-i18n="ui.capture"></span>

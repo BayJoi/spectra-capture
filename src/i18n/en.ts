@@ -28,7 +28,10 @@ export const en = {
     receiptLabel: "Output",
     estimateSize: (w: number, h: number) => `${w} × ${h} px · `,
     estimateFull: (px: number) => `${px} px wide`,
-    fullPageBudget: (mp: string) => `Height measured on capture · up to ~${mp} MP on a tall page`,
+    fullPageBudget: (mp: string, pageHeight?: string) => pageHeight
+      ? `Page is ${pageHeight} px tall here · up to ~${mp} MP on this machine`
+      : `Height measured on capture · up to ~${mp} MP on this machine`,
+    pageHeight: (px: string) => `Full page height: ${px} px.`,
     receipt: (w: number, h: number, format: string, dpr: string) => `${w} × ${h} px · ${format} · ${dpr}`,
     receiptRegion: (w: number, h: number, format: string, dpr: string) => `Up to ${w} × ${h} px · ${format} · ${dpr}`,
     receiptFull: (w: number, format: string, dpr: string) => `${w} px wide · ${format} · ${dpr}`,
@@ -40,7 +43,13 @@ export const en = {
     modeElement: "Element",
     density: "Density",
     format: "Format",
-    maxDensity: (dpr: string) => `Highest here: ${dpr}× · higher would exceed the size limit`,
+    maxDensity: (dpr: string, cause: string) => `Highest here: ${dpr}× · ${cause}`,
+    densityAdjusted: (chosen: string, shown: string, cause: string) =>
+      `${chosen}× does not fit this size, so ${shown}× is used · ${cause}`,
+    densityNone: (cause: string) => `This size is too large at every density · ${cause}`,
+    limitCanvas: "the browser canvas stops at 32 767 px per side",
+    limitMemory: (mp: string) => `this machine allows about ${mp} MP`,
+    tileProgress: (done: number, total: number) => `tile ${done} of ${total}`,
     qualityShort: "JPEG quality",
     optionsTitle: "Options",
     scrollOnce: "Load lazy images by scrolling",
@@ -75,6 +84,9 @@ export const en = {
     capturing: "Capturing…",
     starting: "Starting…",
     confirmLarge: "Confirm large capture",
+    largeWarning: (mp: string, seconds: string, longest: string) =>
+      `Large picture: ${mp} MP. It may take about ${seconds} s, or up to ${longest} s for a detailed page. ` +
+      `It also needs much memory, and a slower computer takes longer.`,
     statusReady: "Ready",
     statusSaved: "Saved",
     statusStopped: "Stopped. See Console.",
@@ -173,13 +185,14 @@ export const en = {
     atMost: (n: number) => `must be at most ${n}`,
     wrongType: "has the wrong type",
     oneOf: (list: string) => `must be one of ${list}`,
+    density: "must be between 1× and 16×, in steps of 0.5",
     mode: "must be Visible, Full page, Area or Element",
     format: "must be PNG or JPEG",
     missing: "are missing",
-    perSide: (w: number, h: number, limit: number) =>
-      `Output would be ${w} × ${h} px. The limit per side is ${limit} px. Lower the size or the pixel density.`,
-    totalPixels: (mp: string, limit: string) =>
-      `Output would be about ${mp} MP. The limit is ${limit} MP. Lower the size or the pixel density.`,
+    perSide: (w: number, h: number, limit: number, suggested: string) =>
+      `Output would be ${w} × ${h} px. The browser canvas stops at ${limit} px per side. Use ${suggested}× or less, or a smaller size.`,
+    totalPixels: (mp: string, limit: string, suggested: string) =>
+      `Output would be about ${mp} MP. This machine allows about ${limit} MP. Use ${suggested}× or less, or a smaller size.`,
   },
   errors: {
     INVALID_INPUT: "Some input is not valid.",
@@ -208,6 +221,7 @@ export const en = {
   notes: {
     noCssHeight: "This browser did not report the page height in CSS pixels.",
     emptyImage: "The browser returned an empty image.",
+    emptyTile: "A part of the picture came back empty or too small. Retrying with a smaller size.",
   },
   logs: {
     attached: "Debugger attached (protocol 1.3).",
@@ -243,7 +257,11 @@ export const en = {
     copiedOnly: "Copied the picture to the clipboard. No file was saved.",
     commandFailed: (code: string) => `The keyboard shortcut could not capture (${code}).`,
     annotateOpened: "The annotation editor was opened in a new tab.",
-    tiled: (n: number) => `Large page captured in ${n} tiles and stitched locally.`,
+    tiled: (n: number) => `Large picture captured in ${n} tiles and stitched locally.`,
+    capRetry: (cap: number) =>
+      `The GPU reported a ${cap} px texture cap, but the screenshot did not match it. Retrying in tiles.`,
+    largeStart: (mp: string) =>
+      `Large picture (${mp} MP): it can take time and memory, depending on this computer.`,
     finished: (ms: number) => `Capture finished in ${ms} ms.`,
   },
 };

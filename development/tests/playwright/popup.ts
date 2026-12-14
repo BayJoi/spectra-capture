@@ -1,4 +1,8 @@
+import type { Page } from "playwright";
 import { launchExtension, assert } from "./helpers";
+import { capsForDevice } from "../../../src/shared/caps";
+import { PAGE_HEIGHT_KEY } from "../../../src/shared/page-height";
+import { allowedDprs, assessOutput, highestDpr } from "../../../src/validation/dimensions";
 
 /**
  * The popup page as this test rewrites it: the tab API is replaced by a stub and two sampling
@@ -373,7 +377,8 @@ async function main(): Promise<void> {
         const rows = await page.evaluate(() =>
           Array.from((document.getElementById("dpr") as HTMLSelectElement).options).map((o) => o.disabled));
         assert(rows.filter((disabled) => !disabled).length >= 2, `dpr: too few usable densities (${rows})`);
-        assert(rows[3], `dpr: 3× should be disabled at 5000 × 4000 (${rows})`);
+        // 5000 × 4000 tops out at 3.5×; the 16× row is past the canvas and must be disabled.
+        assert(rows[rows.length - 1], `dpr: the highest row should be disabled at 5000 × 4000 (${rows})`);
       }
       await page.focus(trigger);
       await page.keyboard.press("ArrowDown");
@@ -500,7 +505,273 @@ async function main(): Promise<void> {
     const consoleText = await page.$eval("#log", (node) => node.textContent ?? "");
     assert(!consoleText.includes("Font check"), "the font-check noise entry is still in the console");
 
+    // The capturing warning must wrap inside its box at the real 380 px width, and the worst case —
+    // a 267.4 MP picture plus the browser-zoom warning — must not push CAPTURE off the 600 px popup.
+    const narrow = await context.newPage();
+    await narrow.setViewportSize({ width: 380, height: 600 });
+    await narrow.goto(`chrome-extension://${extensionId}/popup.html`);
+    await narrow.waitForSelector("#capture");
+    await narrow.waitForTimeout(400);
+    await narrow.evaluate(() => {
+      const put = (id: string, value: string) => {
+        const node = document.getElementById(id) as HTMLInputElement;
+        node.value = value;
+        node.dispatchEvent(new Event("input", { bubbles: true }));
+        node.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+      const ratio = document.getElementById("ratio") as HTMLSelectElement;
+      ratio.value = "free";
+      ratio.dispatchEvent(new Event("change", { bubbles: true }));
+      put("width", "390");
+      put("height", "844");
+      put("dpr", "28.5");
+      const zoom = document.getElementById("zoom-warning") as HTMLElement;
+      document.getElementById("zoom-warning-text")!.textContent =
+        "Tab zoom is 125%. It will be set to 100% for the capture and restored to 125% afterwards.";
+      zoom.hidden = false;
+    });
+    await narrow.waitForTimeout(500);
+    const layout = await narrow.evaluate(() => {
+      const warning = document.getElementById("capture-warning") as HTMLElement;
+      const text = document.getElementById("capture-warning-text") as HTMLElement;
+      const button = (document.getElementById("capture") as HTMLElement).getBoundingClientRect();
+      return {
+        shown: !warning.hidden,
+        clipped: text.scrollHeight > text.clientHeight + 1 || text.scrollWidth > text.clientWidth + 1,
+        insideBox: warning.scrollHeight <= warning.clientHeight + 1,
+        width: Math.round(text.getBoundingClientRect().width),
+        captureBottom: Math.round(button.bottom),
+        viewport: innerHeight,
+        lines: Math.round(text.getBoundingClientRect().height / parseFloat(getComputedStyle(text).lineHeight)),
+      };
+    });
+    assert(layout.shown, "a 267.4 MP picture must show the capturing warning");
+    assert(!layout.clipped, "the capturing warning text must not be clipped");
+    assert(layout.insideBox, "the capturing warning text must stay inside its box");
+    assert(layout.lines >= 2, `the warning must wrap on a narrow popup (${layout.lines} line)`);
+    assert(layout.width > 250, `the warning must use most of the 380 px width (${layout.width} px)`);
+    assert(layout.captureBottom <= layout.viewport,
+      `CAPTURE must stay on screen (bottom ${layout.captureBottom} of ${layout.viewport})`);
+    await narrow.close();
+
+    // A 4 GB machine: the real menu, hint and warning must agree with the shared functions the
+    // worker's gate uses. The browser cannot be told to report 4 GB, so the popup is given the
+    // value before its scripts run and the expectations come from the same code both sides call.
+    const small = await context.newPage();
+    await small.addInitScript(() => {
+      Object.defineProperty(navigator, "deviceMemory", { get: () => 4, configurable: true });
+    });
+    await small.setViewportSize({ width: 380, height: 600 });
+    await small.goto(`chrome-extension://${extensionId}/popup.html`);
+    await small.waitForSelector("#capture");
+    await small.waitForTimeout(400);
+    const setForm = (target: Page, mode: string, width: string, height: string, dpr?: string) => target.evaluate(({ mode, width, height, dpr }) => {
+      const put = (id: string, value: string) => {
+        const node = document.getElementById(id) as HTMLInputElement;
+        node.value = value;
+        node.dispatchEvent(new Event("input", { bubbles: true }));
+        node.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+      const ratio = document.getElementById("ratio") as HTMLSelectElement;
+      ratio.value = "free";
+      ratio.dispatchEvent(new Event("change", { bubbles: true }));
+      const radio = document.querySelector(`#mode input[value="${mode}"]`) as HTMLInputElement;
+      radio.checked = true;
+      radio.dispatchEvent(new Event("change", { bubbles: true }));
+      put("width", width);
+      put("height", height);
+      if (dpr) put("dpr", dpr);
+      return null;
+    }, { mode, width, height, dpr });
+    const readMenu = (target: Page) => target.evaluate(() => {
+      const select = document.getElementById("dpr") as HTMLSelectElement;
+      const options = [...select.options];
+      return {
+        enabled: options.filter((option) => !option.disabled).map((option) => Number(option.value)),
+        shown: select.value,
+        hint: document.getElementById("dpr-hint")!.textContent ?? "",
+        warningShown: !(document.getElementById("capture-warning") as HTMLElement).hidden,
+        warning: document.getElementById("capture-warning-text")!.textContent ?? "",
+      };
+    });
+    const smallCaps = capsForDevice(4);
+    assert(smallCaps.maxPixels === 50_000_000, "a 4 GB report must give the 50 MP floor");
+
+    // Full page at 1200 × 900: 1× is small and quiet, the top row is large and warns.
+    await setForm(small, "fullpage", "1200", "900", "1");
+    await small.waitForTimeout(500);
+    const fullMenu = await readMenu(small);
+    const fullExpected = allowedDprs(1200, 900, "fullpage", smallCaps);
+    const fullTop = highestDpr(1200, 900, "fullpage", smallCaps);
+    assert(JSON.stringify(fullMenu.enabled) === JSON.stringify(fullExpected),
+      `the 4 GB menu must be ${fullExpected.join(", ")}×, it is ${fullMenu.enabled.join(", ")}×`);
+    assert(fullMenu.shown === "1", `1× must be kept at this size, the menu shows ${fullMenu.shown}×`);
+    assert(fullMenu.hint.includes(`${fullTop}×`) && fullMenu.hint.includes("50 MP"),
+      `the 4 GB hint must name ${fullTop}× and the 50 MP budget (${fullMenu.hint})`);
+    assert(!fullMenu.warningShown, "1200 × 6000 at 1× must not warn on a 4 GB machine");
+
+    await setForm(small, "fullpage", "1200", "900", String(fullTop));
+    await small.waitForTimeout(500);
+    const fullTopMenu = await readMenu(small);
+    const fullPixels = assessOutput(1200, 6000, fullTop, smallCaps).pixels;
+    const fullSeconds = Math.max(3, Math.ceil(fullPixels / 10_000_000));
+    assert(fullTopMenu.shown === String(fullTop), `the 4 GB menu must show the top ${fullTop}×, it shows ${fullTopMenu.shown}×`);
+    assert(fullTopMenu.warningShown, `the top ${fullTop}× (${(fullPixels / 1e6).toFixed(1)} MP) must warn on a 4 GB machine`);
+    assert(fullTopMenu.warning.includes(`about ${fullSeconds} s`) && fullTopMenu.warning.includes(`up to ${fullSeconds * 2} s`),
+      `the 4 GB warning must say ${fullSeconds} s and ${fullSeconds * 2} s (${fullTopMenu.warning})`);
+
+    // A phone viewport reaches the 4 GB maximum, which is a large picture and warns.
+    const phoneTop = highestDpr(390, 844, "viewport", smallCaps);
+    const phonePixels = assessOutput(390, 844, phoneTop, smallCaps).pixels;
+    await setForm(small, "viewport", "390", "844", String(phoneTop));
+    await small.waitForTimeout(500);
+    const phoneMenu = await readMenu(small);
+    const phoneExpected = allowedDprs(390, 844, "viewport", smallCaps);
+    const seconds = Math.max(3, Math.ceil(phonePixels / 10_000_000));
+    assert(JSON.stringify(phoneMenu.enabled) === JSON.stringify(phoneExpected),
+      `the 4 GB phone menu must be ${phoneExpected.join(", ")}×, it is ${phoneMenu.enabled.join(", ")}×`);
+    assert(phoneMenu.shown === String(phoneTop), `the 4 GB phone menu must show ${phoneTop}×, it shows ${phoneMenu.shown}×`);
+    assert(phoneMenu.warningShown, `a 4 GB machine must warn at ${phoneTop}× (${(phonePixels / 1e6).toFixed(1)} MP)`);
+    assert(phoneMenu.warning.includes(`about ${seconds} s`) && phoneMenu.warning.includes(`up to ${seconds * 2} s`),
+      `the 4 GB warning must say ${seconds} s and ${seconds * 2} s (${phoneMenu.warning})`);
+    await small.close();
+
+    // A remembered height is dropped when the active tab loads a new page while the popup is open.
+    const stale = await context.newPage();
+    await stale.setViewportSize({ width: 380, height: 600 });
+    await stale.goto(`chrome-extension://${extensionId}/popup.html`);
+    await stale.waitForSelector("#capture");
+    await stale.waitForTimeout(400);
+    // A second tab takes focus, so the popup watches it instead of its own tab.
+    const navigating = await context.newPage();
+    // A real http page, not about:blank or data:, because those reload on a hash change and report
+    // `loading`. A hash change on an http page is the same-document event this test needs.
+    // The first load is short; every later load of the same URL is tall, so a reload can change the
+    // page while the URL stays the same.
+    let hits = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch: (request) => {
+        if (new URL(request.url).pathname !== "/page") return new Response("", { status: 404 });
+        hits += 1;
+        const tall = hits > 1 ? '<div style="height:20000px"></div>' : "";
+        return new Response(`<!doctype html><title>first</title><p>first</p>${tall}`, { headers: { "content-type": "text/html" } });
+      },
+    });
+    const base = `http://127.0.0.1:${server.port}/page`;
+    await navigating.goto(base);
+    await navigating.bringToFront();
+    const activeId = await stale.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      return tab?.id ?? -1;
+    });
+    assert(activeId >= 0, "the popup must see the tab it watches");
+    const staleMemory = await stale.evaluate(() => (navigator as Navigator & { deviceMemory?: number }).deviceMemory) as number;
+    const staleCaps = capsForDevice(staleMemory);
+    const measuredTop = highestDpr(1200, 900, "fullpage", staleCaps, 12_000);
+    const estimateTop = highestDpr(1200, 900, "fullpage", staleCaps, null);
+    assert(measuredTop !== estimateTop, `${measuredTop}× and ${estimateTop}× must differ for this test`);
+    /** True when the menu is exactly the estimate menu for 1200 × 900 (no measured height). */
+    const estimateMenu = (menu: { enabled: number[] }): boolean =>
+      JSON.stringify(menu.enabled) === JSON.stringify(allowedDprs(1200, 900, "fullpage", staleCaps, null));
+    // A fresh record for the page that is open now: the menu uses it.
+    await stale.evaluate(([id, key, url]) => chrome.storage.session.set({
+      [key]: { tabId: id, width: 1200, height: 12_000, url },
+    }), [activeId, PAGE_HEIGHT_KEY, base] as const);
+    await setForm(stale, "fullpage", "1200", "900");
+    await stale.waitForTimeout(600);
+    const before = await readMenu(stale);
+    assert(before.hint.includes(`${measuredTop}×`),
+      `a fresh 12 000 px height must give ${measuredTop}× (${before.hint})`);
+    // Record the tab events the popup sees, so the hash check below is not empty.
+    await stale.evaluate(() => {
+      const seen: Array<[number, string | null, string | null]> = [];
+      (window as unknown as { __tabUpdates: typeof seen }).__tabUpdates = seen;
+      chrome.tabs.onUpdated.addListener((id, info) => {
+        seen.push([id, info.status ?? null, info.url ?? null]);
+      });
+    });
+    // A hash change keeps the same document, so the remembered height must stay.
+    await navigating.evaluate(() => { location.hash = "section"; });
+    await stale.waitForTimeout(700);
+    const updates = await stale.evaluate(() => (window as unknown as { __tabUpdates: Array<[number, string | null, string | null]> }).__tabUpdates);
+    const hashEvent = updates.find(([, , url]) => typeof url === "string" && url.endsWith("#section"));
+    assert(hashEvent !== undefined, `the hash change must reach the popup's tab events (${JSON.stringify(updates)})`);
+    // The event is the same shape as a page load, so the popup must tell them apart by the URL.
+    assert(hashEvent[1] === "loading", `a hash change reports loading here (${JSON.stringify(hashEvent)})`);
+    const afterHash = await readMenu(stale);
+    assert(afterHash.hint.includes(`${measuredTop}×`),
+      `a hash change must keep the measured height (${afterHash.hint})`);
+    const kept = await stale.evaluate(async (key) => (await chrome.storage.session.get(key))[key], PAGE_HEIGHT_KEY);
+    assert(kept !== undefined, "a hash change must keep the stored record");
+    // A page that grows in place sends no tab event at all. Nothing invalidates the record, so the
+    // measured height stays until the next capture replaces it; there is no age limit to fall back
+    // on. This is the documented behaviour, not a guard.
+    await navigating.evaluate(() => {
+      const tall = document.createElement("div");
+      tall.style.height = "20000px";
+      document.body.appendChild(tall);
+    });
+    await stale.waitForTimeout(700);
+    const grown = await readMenu(stale);
+    assert(grown.hint.includes(`${measuredTop}×`),
+      `a page that grows in place keeps the measured height until a capture (${grown.hint})`);
+    const grownRecord = await stale.evaluate(async (key) => (await chrome.storage.session.get(key))[key], PAGE_HEIGHT_KEY);
+    assert(grownRecord !== undefined, "a page that grows in place must keep the record, because nothing watched it change");
+    // A reload loads the same URL again with new content: in this run the server answers it with a
+    // page 20 000 px taller, so the measured 12 000 px would be wrong. It must be dropped.
+    await navigating.reload();
+    await stale.waitForTimeout(900);
+    const afterReload = await readMenu(stale);
+    assert(afterReload.hint.includes(`${estimateTop}×`) && !afterReload.hint.includes(`${measuredTop}×`),
+      `a reload must drop the measured height and use the estimate ${estimateTop}× (${afterReload.hint})`);
+    assert(estimateMenu(afterReload), `the menu after a reload must be the estimate menu, it showed ${afterReload.enabled.join(", ")}×`);
+    const afterReloadRecord = await stale.evaluate(async (key) => (await chrome.storage.session.get(key))[key], PAGE_HEIGHT_KEY);
+    assert(afterReloadRecord === undefined, "a reload must delete the stored record");
+
+    // A real document load in the same tab: the popup must drop the height at once.
+    await navigating.goto(`${base}?next`);
+    await stale.waitForTimeout(800);
+    const after = await readMenu(stale);
+    assert(after.hint.includes(`${estimateTop}×`) && !after.hint.includes(`${measuredTop}×`),
+      `a page load in the same tab must go back to the estimate ${estimateTop}× (${after.hint})`);
+    assert(estimateMenu(after), `the menu after a page load must be the estimate menu, it showed ${after.enabled.join(", ")}×`);
+    const left = await stale.evaluate(async (key) => (await chrome.storage.session.get(key))[key], PAGE_HEIGHT_KEY);
+    assert(left === undefined, "the record must be removed when the tab navigates");
+
+    // Reopen case: the popup is closed, the tab goes to another page, then the popup opens again.
+    // The record holds the document URL, so the new page cannot inherit the old page's height.
+    await navigating.goto(base);
+    await navigating.bringToFront();
+    const activeAgain = await stale.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id ?? -1);
+    await stale.evaluate(([id, key, url]) => chrome.storage.session.set({
+      [key]: { tabId: id, width: 1200, height: 12_000, url },
+    }), [activeAgain, PAGE_HEIGHT_KEY, base] as const);
+    await stale.close();
+    // The tab moves on while no popup is open, so nothing can drop the record.
+    await navigating.goto(`${base}?moved`);
+    await navigating.bringToFront();
+    const reopened = await context.newPage();
+    await reopened.setViewportSize({ width: 380, height: 600 });
+    await reopened.goto(`chrome-extension://${extensionId}/popup.html`);
+    await reopened.waitForSelector("#capture");
+    await reopened.waitForTimeout(300);
+    await navigating.bringToFront();
+    await setForm(reopened, "fullpage", "1200", "900");
+    await reopened.waitForTimeout(700);
+    const reopenedMenu = await readMenu(reopened);
+    assert(reopenedMenu.hint.includes(`${estimateTop}×`) && !reopenedMenu.hint.includes(`${measuredTop}×`),
+      `a reopened popup on another page must use the estimate ${estimateTop}× (${reopenedMenu.hint})`);
+    assert(estimateMenu(reopenedMenu), `the reopened menu must be the estimate menu, it showed ${reopenedMenu.enabled.join(", ")}×`);
+    await reopened.close();
+    await navigating.close();
+    server.stop(true);
+
     console.log(`PASS popup: font, ${total} custom buttons, live regions, tabs and dropdown ARIA (${extensionId})`);
+    console.log(`PASS popup: a hash change and in-place growth keep the height (${measuredTop}×), a reload and a document load drop it (→ ${estimateTop}×)`);
+    console.log(`PASS popup: a reopened popup on another page uses the estimate (${estimateTop}×), not the old page's ${measuredTop}×`);
+    console.log(`PASS popup: a 4 GB budget allows ${fullExpected.join(", ")}× full page and warns at ${phoneTop}× with "about ${seconds} s"`);
+    console.log(`PASS popup: the 267.4 MP warning wraps in ${layout.lines} lines and CAPTURE ends at ${layout.captureBottom} of ${layout.viewport} px`);
   } finally {
     await cleanup();
   }

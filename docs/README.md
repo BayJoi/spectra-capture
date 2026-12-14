@@ -21,6 +21,7 @@ Start at the [project README](../README.md). These documents go deeper.
 | Console page | [popup-console.png](screenshots/popup-console.png) |
 | Guide hero | [guide-hero.png](screenshots/guide-hero.png) |
 | Guide sections | [guide-sections.png](screenshots/guide-sections.png) |
+| Guide · full page height rule | [guide-height-rule.png](screenshots/guide-height-rule.png) |
 | Area selection | [area-selection.png](screenshots/area-selection.png) |
 | Element selection | [element-selection.png](screenshots/element-selection.png) |
 | Annotation editor | [annotate-editor.png](screenshots/annotate-editor.png) |
@@ -33,6 +34,8 @@ Start at the [project README](../README.md). These documents go deeper.
 | Aspect ratio | [ratio-dropdown.png](screenshots/ratio-dropdown.png) |
 | Output controls | [output-controls.png](screenshots/output-controls.png) |
 | Receipt | [receipt.png](screenshots/receipt.png) |
+| Full page menu | [fullpage-menu.png](screenshots/fullpage-menu.png) |
+| Full page height hint | [fullpage-hint.png](screenshots/fullpage-hint.png) |
 | Options checkboxes | [options-checkboxes.png](screenshots/options-checkboxes.png) |
 | Console tools | [console-tools.png](screenshots/console-tools.png) |
 | Capture button | [capture-button.png](screenshots/capture-button.png) |

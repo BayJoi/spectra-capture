@@ -12,7 +12,7 @@ const reduced = (): boolean => matchMedia("(prefers-reduced-motion: reduce)").ma
 const enabled = (): boolean => motionOn() && !reduced();
 
 /** Pointer-follow highlight for framed cards. Sets --mx/--my as percentages. */
-export function attachSpotlight(root: ParentNode = document): void {
+function attachSpotlight(root: ParentNode = document): void {
   if (!enabled()) return;
   root.querySelectorAll<HTMLElement>("[data-spotlight]").forEach((host) => {
     if (host.dataset.spotlightReady) return;
@@ -45,7 +45,7 @@ export function attachSpotlight(root: ParentNode = document): void {
 }
 
 /** Stagger children with a --i index so CSS can deal them in sequence. */
-export function stagger(children: ArrayLike<HTMLElement>): void {
+function stagger(children: ArrayLike<HTMLElement>): void {
   Array.from(children).forEach((child, index) => child.style.setProperty("--i", String(index)));
 }
 
@@ -53,7 +53,7 @@ export function stagger(children: ArrayLike<HTMLElement>): void {
  * Reveals elements as they enter the viewport, with a staggered transform. Falls back to showing
  * everything immediately when motion is off, so no content is ever left hidden.
  */
-export function revealOnScroll(root: ParentNode = document): void {
+function revealOnScroll(root: ParentNode = document): void {
   const items = root.querySelectorAll<HTMLElement>("[data-reveal]");
   if (!enabled() || !("IntersectionObserver" in window)) {
     items.forEach((item) => item.classList.add("is-in"));
@@ -82,7 +82,7 @@ export function revealOnScroll(root: ParentNode = document): void {
 }
 
 /** Slow parallax for decorative art, capped and rAF-throttled. */
-export function attachParallax(root: ParentNode = document): void {
+function attachParallax(root: ParentNode = document): void {
   if (!enabled()) return;
   const targets = root.querySelectorAll<HTMLElement>("[data-parallax]");
   if (targets.length === 0) return;

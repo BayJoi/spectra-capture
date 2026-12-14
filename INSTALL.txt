@@ -1,4 +1,4 @@
-SPECTRA CAPTURE 0.8.2 - INSTALL GUIDE
+SPECTRA CAPTURE 0.10.0 - INSTALL GUIDE
 =====================================
 
 Spectra Capture is a free browser extension for Chromium browsers (Chrome, Edge,
@@ -162,7 +162,8 @@ TAKE YOUR FIRST PICTURE
 
 The popup has four pages:
   1 SIZE    - preset, width/height, swap button, aspect ratio, viewfinder
-  2 OUTPUT  - visible/full page/area/element, density, format, quality, options
+  2 OUTPUT  - visible/full page/area/element, density (1x to 16x plus a
+              computed Max), format, quality, options
   3 SETTINGS- delay, sticky elements, Save As (on), clipboard, annotate,
               notifications, picker timeout
   4 CONSOLE - every step and problem in plain words, with Copy and Clear
@@ -175,6 +176,19 @@ network addresses. Browser internal pages (chrome://, the New Tab page,
 settings), extension pages, web stores and file:// pages cannot be captured.
 Local HTML files get an explicit error: put them on a local web server such as
 http://localhost first.
+
+PIXEL DENSITY
+-------------
+Density multiplies the chosen CSS size. The list starts at 1x and adds a
+computed Max row for the current size; a small viewport can go past 16x (390 x
+844 reaches 28.5x). A large picture is taken in tiles and stitched on your
+computer, so a small graphics card only sizes the tiles. The limit is almost
+your own hardware: a pixel budget that follows your RAM, and the browser's
+canvas (32767 px per side, 268 megapixels in total). The hint names the limit
+that applied, and the menu adjusts a density that no longer fits. A picture
+above 40 MP, or above 40% of the budget, asks for a second press of CAPTURE.
+Above 3x the page is rendered as a real high-density screen, so a page that
+serves different images by density may show a different one.
 
 Browser zoom (Ctrl + / Ctrl -) is not part of the capture's virtual viewport.
 If the tab is not at 100%, the popup shows a warning near CAPTURE. The capture

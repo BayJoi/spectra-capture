@@ -1,8 +1,9 @@
 import { en } from "../i18n/en";
 import {
-  DPR_OPTIONS,
+  DPR_LADDER,
   FILENAME_PREFIX_LIMIT,
   FOLDER_LIMIT,
+  MAX_DPR,
   MAX_PADDING,
   isDelay,
   isDpr,
@@ -12,6 +13,7 @@ import {
   type Dpr,
   type Region,
 } from "../shared/types";
+import { CANVAS_MAX_PIXELS, CANVAS_MAX_SIDE, DEFAULT_CAPS, type Caps } from "../shared/caps";
 
 /**
  * Output limits. They are enforced before and after capture rather than relying on browser caps.
@@ -19,18 +21,19 @@ import {
  */
 export const LIMITS = {
   minCss: 200,
-  maxCssWidth: 7680,
-  maxCssHeight: 10000,
-  /** Per-side output limit in device pixels. Commonly reported GPU and compositor limits sit near 16384. */
-  maxOutputSide: 16384,
-  /** Total output pixels that are refused. */
-  maxOutputPixels: 100_000_000,
-  /** Above this many pixels the user must confirm. */
-  confirmPixels: 40_000_000,
+  /** 16K in each direction at 1×, which is one screenshot side. Density is checked separately. */
+  maxCssWidth: 16384,
+  maxCssHeight: 16384,
+  /** Per-side limit of one screenshot in device pixels, used when no caps are supplied. */
+  maxOutputSide: DEFAULT_CAPS.maxSide,
+  /** Hard per-side limit of the stitched canvas. */
+  maxCanvasSide: CANVAS_MAX_SIDE,
+  /** Hard pixel limit of the stitched canvas. */
+  maxCanvasPixels: CANVAS_MAX_PIXELS,
   /**
-   * Assumed document height for full-page size estimates. The real height is only known after the
-   * page is measured, so the UI uses a realistic worst-case value to disable density options that
-   * would certainly exceed the pixel budget. It is an estimate, not a hard page-height limit.
+   * Fallback document height for full-page size estimates, used only when the page's real height
+   * cannot be read (a restricted page, or no permission). The popup normally measures the real
+   * height, so density options match the page instead of a fixed guess. It is not a height limit.
    */
   fullPageEstimateHeight: 6000,
   minQuality: 30,
@@ -94,7 +97,7 @@ export function validateCaptureOptions(input: unknown): Checked<CaptureOptions> 
 
   const dpr = typeof r.dpr === "string" ? Number(r.dpr) : r.dpr;
   if (typeof dpr !== "number" || !isDpr(dpr)) {
-    return { ok: false, fields: ["dpr"], message: fieldMessage(ui.density, en.reasons.oneOf(DPR_OPTIONS.join(", "))) };
+    return { ok: false, fields: ["dpr"], message: fieldMessage(ui.density, en.reasons.density) };
   }
   if (!(["viewport", "fullpage", "region", "element"] as string[]).includes(String(r.mode))) {
     return { ok: false, fields: ["mode"], message: fieldMessage(ui.modeLabel, en.reasons.mode) };
@@ -156,23 +159,97 @@ export interface OutputAssessment {
   outH: number;
   pixels: number;
   verdict: "ok" | "confirm" | "reject";
+  /** True when the whole picture fits in one screenshot, so no tiling is needed. */
+  singleShot: boolean;
   message: string;
 }
 
-/** Works out the output size in device pixels and whether it is allowed. This is the one place limits are checked. */
-export function assessOutput(cssWidth: number, cssHeight: number, dpr: number): OutputAssessment {
+/**
+ * Works out the output size in device pixels and whether it is allowed. This is the one place limits
+ * are checked. The limits are the stitched canvas, so a GPU with a small texture cap only decides
+ * how the picture is taken, never how large it may be.
+ */
+export function assessOutput(
+  cssWidth: number,
+  cssHeight: number,
+  dpr: number,
+  caps: Caps = DEFAULT_CAPS,
+): OutputAssessment {
   const outW = Math.round(cssWidth * dpr);
   const outH = Math.round(cssHeight * dpr);
   const pixels = outW * outH;
   const base = { outW, outH, pixels, message: "" };
-  if (outW > LIMITS.maxOutputSide || outH > LIMITS.maxOutputSide) {
-    return { ...base, verdict: "reject", message: en.reasons.perSide(outW, outH, LIMITS.maxOutputSide) };
+  if (outW > CANVAS_MAX_SIDE || outH > CANVAS_MAX_SIDE) {
+    return {
+      ...base,
+      verdict: "reject",
+      singleShot: false,
+      message: en.reasons.perSide(outW, outH, CANVAS_MAX_SIDE, String(maxDprFor(cssWidth, cssHeight, caps))),
+    };
   }
-  if (pixels > LIMITS.maxOutputPixels) {
+  if (pixels > caps.maxPixels) {
     const mp = String(toMegapixels(pixels));
-    return { ...base, verdict: "reject", message: en.reasons.totalPixels(mp, String(toMegapixels(LIMITS.maxOutputPixels))) };
+    return {
+      ...base,
+      verdict: "reject",
+      singleShot: false,
+      message: en.reasons.totalPixels(
+        mp,
+        String(toMegapixels(caps.maxPixels)),
+        String(maxDprFor(cssWidth, cssHeight, caps)),
+      ),
+    };
   }
-  return { ...base, verdict: pixels > LIMITS.confirmPixels ? "confirm" : "ok" };
+  const singleShot = outW <= caps.maxSide && outH <= caps.maxSide && pixels <= caps.maxSingleShotPixels;
+  return { ...base, verdict: pixels > caps.confirmPixels ? "confirm" : "ok", singleShot };
+}
+
+/** The two ceilings on density at a size: the canvas side, and the machine's pixel budget. */
+function fitFactors(cssWidth: number, cssHeight: number, caps: Caps): { bySide: number; byPixels: number } {
+  const w = Math.max(1, cssWidth);
+  const h = Math.max(1, cssHeight);
+  return {
+    bySide: Math.min(CANVAS_MAX_SIDE / w, CANVAS_MAX_SIDE / h),
+    byPixels: Math.sqrt(caps.maxPixels / (w * h)),
+  };
+}
+
+/** The largest half-step density that still fits, before any mode estimate. Its own tests state
+ * the ceiling, which a menu reading cannot: the ladder keeps 16× even when the maximum is lower. */
+export function maxDprFor(cssWidth: number, cssHeight: number, caps: Caps = DEFAULT_CAPS): number {
+  const { bySide, byPixels } = fitFactors(cssWidth, cssHeight, caps);
+  return Math.max(1, Math.floor(Math.min(MAX_DPR, bySide, byPixels) * 2) / 2);
+}
+
+/** Which limit stops a larger density at this size: the canvas or the machine's pixel budget. */
+export function limitReason(cssWidth: number, cssHeight: number, caps: Caps = DEFAULT_CAPS): "canvas" | "memory" {
+  const { bySide, byPixels } = fitFactors(cssWidth, cssHeight, caps);
+  return bySide <= byPixels ? "canvas" : "memory";
+}
+
+/** The height a mode's density options are checked against. `pageHeight` is the real full-page
+ * height when the popup has measured it; without it the fixed estimate is used. */
+export function densityHeight(height: number, mode: CaptureMode, pageHeight?: number | null): number {
+  if (mode !== "fullpage") return height;
+  return typeof pageHeight === "number" && Number.isFinite(pageHeight) && pageHeight > 0
+    ? pageHeight
+    : LIMITS.fullPageEstimateHeight;
+}
+
+/** The ladder plus the computed maximum for one real height; higher steps stay, greyed out. */
+function choicesFor(width: number, cssHeight: number, caps: Caps): Dpr[] {
+  const max = maxDprFor(width, cssHeight, caps);
+  return [...new Set<number>([...DPR_LADDER, max])].sort((a, b) => a - b);
+}
+
+/**
+ * Every density the menu shows for this size: the fixed ladder plus the computed maximum. Higher
+ * ladder steps are kept so the user can see they exist, and are disabled where they do not fit.
+ */
+export function densityChoices(width: number, height: number, mode: CaptureMode, caps: Caps = DEFAULT_CAPS, pageHeight?: number | null): Dpr[] {
+  // An Area or Element pick has no size until the user picks. A pick is never larger than the
+  // viewport it is made in, so the viewport's computed maximum is offered as the upper bound.
+  return choicesFor(width, densityHeight(height, mode, pageHeight), caps);
 }
 
 /**
@@ -181,16 +258,19 @@ export function assessOutput(cssWidth: number, cssHeight: number, dpr: number): 
  * limit and the total pixel budget. This prevents selecting an option (e.g. 6K at 2× full page)
  * that would certainly be refused at capture time.
  */
-export function allowedDprs(width: number, height: number, mode: CaptureMode): Dpr[] {
-  // Region/element sizes are not known until the user picks, so all densities remain available;
-  // the worker gates the picked rectangle before capture.
-  if (mode === "region" || mode === "element") return [...DPR_OPTIONS];
-  const h = mode === "fullpage" ? LIMITS.fullPageEstimateHeight : height;
-  return DPR_OPTIONS.filter((dpr) => assessOutput(width, h, dpr).verdict !== "reject");
+export function allowedDprs(width: number, height: number, mode: CaptureMode, caps: Caps = DEFAULT_CAPS, pageHeight?: number | null): Dpr[] {
+  const h = densityHeight(height, mode, pageHeight);
+  return choicesFor(width, h, caps).filter((dpr) => assessOutput(width, h, dpr, caps).verdict !== "reject");
+}
+
+/** The highest allowed density for a size, used for the hint and for a refused capture. */
+export function highestDpr(width: number, height: number, mode: CaptureMode, caps: Caps = DEFAULT_CAPS, pageHeight?: number | null): Dpr {
+  const allowed = allowedDprs(width, height, mode, caps, pageHeight);
+  return allowed[allowed.length - 1] ?? 1;
 }
 
 /** Full check used by the popup before it starts a capture. */
-export function validateRequest(input: unknown): Checked<CaptureOptions> {
+export function validateRequest(input: unknown, caps: Caps = DEFAULT_CAPS, pageHeight?: number | null): Checked<CaptureOptions> {
   const checked = validateCaptureOptions(input);
   if (!checked.ok) return checked;
   const o = checked.value;
@@ -198,8 +278,8 @@ export function validateRequest(input: unknown): Checked<CaptureOptions> {
     // Size is chosen interactively; gate happens in the worker once the rectangle is known.
     return checked;
   }
-  const estimateHeight = o.mode === "fullpage" ? LIMITS.fullPageEstimateHeight : o.height;
-  const assessment = assessOutput(o.width, estimateHeight, o.dpr);
+  const estimateHeight = densityHeight(o.height, o.mode, pageHeight);
+  const assessment = assessOutput(o.width, estimateHeight, o.dpr, caps);
   if (assessment.verdict === "reject") {
     return { ok: false, fields: ["width", "height", "dpr"], message: assessment.message };
   }

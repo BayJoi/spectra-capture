@@ -7,7 +7,7 @@ import { watchDownload } from "../shared/download-wait";
  * Sends the image to the offscreen document in chunks. Each chunk is a multiple of 4 base64
  * characters, so it decodes on its own, and no single message is large.
  */
-export const CHUNK_CHARS = 4 * 1024 * 1024;
+const CHUNK_CHARS = 4 * 1024 * 1024;
 const OFFSCREEN_PATH = "offscreen.html";
 
 const failed = (): CaptureError => new CaptureError("DOWNLOAD_FAILED");

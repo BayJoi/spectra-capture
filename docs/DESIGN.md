@@ -54,7 +54,8 @@ tracking blurred labels, so it was removed from the motion layer entirely.
    so it reads as a distinct preview rather than blending into the capture area.
 2. **Output** — visible or full page, area or element, density, format, JPEG quality, **Element
    padding**, Load lazy images, a receipt with the exact output, and the settings buttons. The padding
-   select is 0–32 px in 1 px steps, and the worker re-validates it to 0–64 before the overlay uses it.
+   select offers 0, 4, 8, 12, 16, 24 and 32 px, and the worker re-validates the stored value to
+   0–64 before the overlay uses it.
 3. **Settings** — three short groups behind their own 32 px sub-tab strip (**Capture**, **Files**,
    **Keys**), so no option has to be found by scrolling one long page. Each group scrolls on its own
    only when it is genuinely long. Capture holds the delay, hide sticky elements with an indented
@@ -140,8 +141,8 @@ veil spans the whole capture; their repaint bounds include the shadow and bracke
 leaves no stale pixels.
 
 Presets are named `Partial<Style>` patches scoped to one tool. Forty built-in looks cover every
-drawing tool — pen, line/arrow, box, highlight, text, blur and pixelate; the eraser has none, since it
-only restores pixels. The built-in looks live in code in the
+drawing tool — pen, line/arrow, box, highlight, text, blur and pixelate; the eraser has none, since
+it paints the capture back instead of adding a look. The built-in looks live in code in the
 Spectra palette; a user preset is captured from the current style, validated field by field
 (`sanitizeStyle` accepts only known fields, enum members and ranged numbers) and stored in
 `chrome.storage.local` under `annotatePresets`, so a reload or a second editor tab sees it with no
@@ -228,6 +229,8 @@ costs that much less, so a 4K or 8K capture stays smooth on older hardware. Only
 canvas changes size; the capture, the marks and the undo history are untouched, and the footer
 shows the reduction next to the capture size. The choice is stored under its own key,
 `editorPreview`, so the popup's prefs are never involved, and it is restored in the next editor tab.
+A capture above 32 MP opens at 1/2 when the stored choice is Full, so the first paint does not
+freeze the tab; the menu still shows the 1/2 choice and Save and Copy still write every pixel.
 
 Measured on a 3840 × 2160 capture in headless Chromium with a software canvas, a full repaint took
 56–64 ms at Full, 15 ms at 1/2 and 5.5 ms at 1/4, and one drag frame of a mark covering about a
@@ -326,6 +329,73 @@ the capture normalises zoom to 100% only for its duration, restoring the visitor
 afterwards through the cleanup stack. The optional lazy-image scroll pass runs in Full page mode
 only, triggers viewport-dependent content, waits for in-flight images, then restores the visitor's
 original scroll position so the page is left as they found it.
+
+### Density and tiling
+
+Density is not a fixed list. `DPR_LADDER` gives the menu its familiar steps, and
+`maxDprFor()` adds one computed row: the largest half-step that fits the canvas side limits and the
+machine's pixel budget. The budget is `min(268 435 456, max(25 M, deviceMemory × 12.5 M))`, so a
+small laptop refuses what a desktop accepts, and the same 1366 × 768 reaches 6× on both. The menu
+and the worker use the same `assessOutput()`; the popup passes its own caps so the two can never
+disagree about a size. The size fields accept up to 16 384 px per side, and `MAX_DPR` (128) is only
+an input safety ceiling: `maxDprFor()` computes the real maximum from the canvas and the budget, so
+390 × 844 reaches 28.5×. `limitReason()` names the limit that stopped it, `renderDensity()` shows
+the highest density that fits, and `en.ui.densityAdjusted` explains the change. When not one density
+fits, the whole list is greyed out and `en.ui.densityNone` says the size is too large at every
+density. A refused capture names the limit and the density that fits instead of a fixed number.
+
+Full page has no height to type. Its density list, warning and request check use the height the
+worker measured on the last Full-page capture of that tab (`src/shared/page-height.ts`: a tab id, a
+width, a height and the page's URL without its `#` fragment, in session storage; no title or page
+content). The URL is stored because the popup can be closed while the tab moves on: on open the
+record is used only when the tab's current document URL matches it, so a height measured on page A
+is never applied to page B. Document height depends on width, so the width is stored with the height
+and the record is used only when the form's width also matches.
+A record from another width is ignored and left stale — not deleted — so the menu falls back to
+`LIMITS.fullPageEstimateHeight` (6000 px) until a capture at the new width measures the page again,
+and switching back to the old width uses the old record. These cases make a record stop applying:
+- **The tab loads a new document while the popup is open.** The popup listens to
+`chrome.tabs.onUpdated` for the tab it is using and drops the height (and deletes the record) at
+once when the URL differs before the `#`. A hash change reports `loading` as well, so the status is
+not the test: a URL that differs only after the `#` is the same document and keeps its height. This
+listener runs only while the popup is open; nothing observes the tab once it closes.
+- **The page at open is a different one.** The record holds the document URL, so a popup that opens
+on another page in the same tab ignores it and uses the estimate. This is the guard for the closed
+popup: a page load that happened with no popup open was not seen, so it is caught by comparing the
+stored URL with the tab's URL at open. If the tab is back on the measured page, its record applies
+again.
+- **Another record replaces it.** The storage holds one record, so a capture on another tab or at
+another width or page replaces it.
+
+A page that grows in place (a new section, a lazy list) sends no tab event, so its record is not
+dropped and stays until the next capture replaces it; there is no age limit. A **reload of the same
+URL drops the record while the popup is open**: the URL does not change, so the popup treats a
+`loading` update with no new document URL, or the same URL again, as a reload and forgets the height.
+A reload can fetch a different page (a login state, a server change, a cache miss), and the measured
+height would then be wrong. One case stays open: a reload that happens while the popup is closed
+leaves the URL unchanged, so the next popup cannot tell it apart and the record still applies. That
+capture always measures the real page, so a stale record never changes the picture, only the menu
+shown before it.
+The estimate is used before the first capture, on a width change, and on any page other than the
+one the record names.
+`allowedDprs()`, `highestDpr()`, `densityChoices()` and `validateRequest()` all take that height as
+one optional argument, so the menu and the gate can never use different heights.
+
+A rectangle is captured by `captureTiledRect()`: `tilePlan()` splits it into columns and rows that
+fit both the probed `MAX_TEXTURE_SIZE` and a 24 MP tile budget, each tile is a document clip at
+`scale: 1`, and the tiles are drawn into one `OffscreenCanvas` at their own offsets. The probe runs
+once per capture through a fixed expression and falls back to 16384. A single screenshot is used
+only when the whole picture fits 64 MP and the side cap; everything else is a grid, so the GPU never
+sets the result size. The canvas is checked against 32 767 px per side and 268 435 456 px before it
+is created, sampled for a blank result after drawing, and its encoded bytes are checked for zero
+length; any of those becomes `IMAGE_INVALID` instead of a silently empty file.
+
+Visible mode may only tile at the top of the page, because tiles are document clips and fixed
+content would move between them; it scrolls to the top, registers a cleanup step that restores the
+scroll position, and then captures. Full page keeps its "after the first screen" behaviour by
+making the first row exactly one screen tall. Progress is reported per tile (`tile 3 of 18`), the
+capture timeout grows with the pixel count up to 240 s, and the worker keeps itself alive with a
+20 s `getPlatformInfo` call while a job runs.
 
 Hover is part of the capture, not just a UI affordance. The Area and Element picker marks the
 CSS `:hover` chain that was present when the selection began, plus a chain it saw held just before

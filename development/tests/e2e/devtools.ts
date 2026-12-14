@@ -2,6 +2,7 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CdpTransport } from "../../../src/capture/debugger-session";
+import { killProcessTree, registerBrowser } from "../browser-cleanup";
 
 /** A throwaway browser profile in the system temp folder, never in the project. */
 export function tempProfile(name: string): string {
@@ -157,27 +158,47 @@ export function createChecks(): { checks: Check[]; check(name: string, pass: boo
   };
 }
 
-/** Starts a headless browser with DevTools enabled, and waits until it answers. */
+/**
+ * Starts a headless browser with DevTools enabled, and waits until it answers. GPU rasterisation is
+ * off by default, which is the worst case for a stitched capture; pass `{ gpu: true }` to measure
+ * the hardware path and to let the texture-cap probe answer with the real value.
+ */
 export async function launchBrowser(
   binary: string,
   port: number,
   profileDir: string,
   extraArgs: string[] = [],
+  options: { gpu?: boolean } = {},
 ): Promise<{ stop(): void; browser: CdpSocket }> {
   const proc = Bun.spawn(
-    [binary, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run",
+    [binary, "--headless=new", "--no-sandbox", ...(options.gpu ? [] : ["--disable-gpu"]),
+      "--disable-dev-shm-usage", "--no-first-run",
       `--remote-debugging-port=${port}`, `--user-data-dir=${profileDir}`, ...extraArgs, "about:blank"],
     { stdout: "ignore", stderr: "ignore" },
   );
   for (let attempt = 0; attempt < 100; attempt++) {
     try {
       const info = (await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()) as { webSocketDebuggerUrl: string };
-      return { browser: await CdpSocket.open(info.webSocketDebuggerUrl), stop: () => proc.kill() };
+      const socket = await CdpSocket.open(info.webSocketDebuggerUrl);
+      // The tree is stopped, not just the first process: Chromium's renderer and GPU children
+      // outlive a plain kill and keep the profile folder locked.
+      const forget = registerBrowser(proc.pid, profileDir);
+      let stopped = false;
+      return {
+        browser: socket,
+        stop: () => {
+          if (stopped) return;
+          stopped = true;
+          try { socket.close(); } catch { /* already closed */ }
+          forget();
+          killProcessTree(proc.pid);
+        },
+      };
     } catch {
       await Bun.sleep(200);
     }
   }
-  proc.kill();
+  killProcessTree(proc.pid);
   throw new Error("the browser did not start in time");
 }
 

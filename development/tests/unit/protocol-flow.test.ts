@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { isCapturableUrl, isLocalOrExtensionUrl, runCapture } from "../../../src/capture/capture-controller";
-import { isStorePage, unsupportedErrorCode } from "../../../src/shared/urls";
+import { runCapture } from "../../../src/capture/capture-controller";
+import { isCapturableUrl, isLocalOrExtensionUrl, isStorePage, unsupportedErrorCode } from "../../../src/shared/urls";
 import { WARM_UP_EXPRESSION } from "../../../src/capture/page-metrics";
+import { capsForDevice } from "../../../src/shared/caps";
 import { FakeTransport, baseOptions, makeEnv } from "./helpers";
 
 const viewport = (overrides: Record<string, unknown> = {}) => ({ ...baseOptions, ...overrides });
@@ -27,6 +28,7 @@ describe("viewport capture", () => {
     expect(fake.paramsFor("Page.captureScreenshot")).toEqual({
       format: "png",
       fromSurface: true,
+      optimizeForSpeed: true,
       captureBeyondViewport: false,
     });
     expect(fake.methods()).toEqual([
@@ -34,6 +36,8 @@ describe("viewport capture", () => {
       "Overlay.setInspectMode",
       "Overlay.hideHighlight",
       "Runtime.evaluate",
+      "Runtime.evaluate",
+      // The GL texture-cap probe, so the tiles fit this GPU.
       "Runtime.evaluate",
       "Emulation.setDeviceMetricsOverride",
       // Ready check, then the hover-freeze probe for Visible/Full page.
@@ -114,6 +118,7 @@ describe("full-page capture", () => {
     expect(fake.paramsFor("Page.captureScreenshot")).toEqual({
       format: "png",
       fromSurface: true,
+      optimizeForSpeed: true,
       captureBeyondViewport: true,
       clip: { x: 0, y: 0, width: 1440, height: 3201, scale: 1 },
     });
@@ -144,10 +149,22 @@ describe("full-page capture", () => {
     expect(harness.saved).toHaveLength(1);
   });
 
-  test("refuses a page whose output exceeds the per-side limit, after measuring it", async () => {
+  test("asks for confirmation before tiling a page over the single-shot cap", async () => {
     const fake = new FakeTransport();
     fake.contentSize = { x: 0, y: 0, width: 1440, height: 6000 };
     await expect(runCapture("j", fullpage({ width: 1440, height: 900, dpr: 3 }), makeEnv(fake).env)).rejects.toMatchObject({
+      code: "CONFIRM_REQUIRED",
+      details: { pixels: 77_760_000 },
+    });
+    expect(fake.detachCount).toBe(1);
+  });
+
+  test("refuses a page over the canvas side even with a large budget, after measuring it", async () => {
+    const fake = new FakeTransport();
+    fake.contentSize = { x: 0, y: 0, width: 1440, height: 12000 };
+    const harness = makeEnv(fake);
+    harness.env.caps = capsForDevice(32);
+    await expect(runCapture("j", fullpage({ width: 1440, height: 900, dpr: 3 }), harness.env)).rejects.toMatchObject({
       code: "TOO_LARGE",
     });
     expect(fake.detachCount).toBe(1);

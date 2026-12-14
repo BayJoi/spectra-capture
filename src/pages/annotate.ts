@@ -7,13 +7,10 @@
  * live and commit exactly one undo step on release; Escape cancels. No libraries, no network.
  */
 
-export {};
-
 import { pulse } from "../popup/motion";
 import { closeCountdown } from "../shared/auto-close";
 import { saveBlob } from "../shared/download-wait";
 import { applyMotionPreference } from "../shared/motion-pref";
-import { base64ToBlob } from "../shared/base64";
 import { el, onResize } from "../shared/dom";
 import { readPendingImage, type PendingImage } from "../shared/pending-image";
 import { hydrateButtons, hydrateButton } from "../ui/button";
@@ -439,14 +436,16 @@ let copyOnlyAction = false;
 let exportFormat: ImageFormat = "png";
 let exportQualityValue = 92;
 let baseImage: HTMLImageElement | null = null;
-let baseCanvas: HTMLCanvasElement | null = null;
+let baseCanvas: CanvasImageSource | null = null;
+/**
+ * The capture drawn once at the on-screen size, so a repaint blits 1:1 instead of scaling the whole
+ * image again. One base path at every size: a quarter of the pixels at the default 1/2 preview, and
+ * the same pixels a full-size copy made, so a repaint is byte-identical with or without the cache.
+ */
+let basePreview: HTMLCanvasElement | null = null;
 let imageUrl: string | null = null;
 let pixel: HTMLCanvasElement | null = null;
 let layerBuffer: HTMLCanvasElement | null = null;
-/** Scratch canvas holding the pixels just below an effect mark. */
-let effectSource: HTMLCanvasElement | null = null;
-/** While an eraser paints, its pattern comes from the scene below it, not the bare capture. */
-let eraseSource: HTMLCanvasElement | null = null;
 /** Bumped whenever the marks below an effect change, so a cached blur knows it is stale. */
 let sceneEpoch = 0;
 let tool: Tool = "select";
@@ -1020,8 +1019,10 @@ function commitTx(): void {
   renderLayers();
   syncInspector();
   repaintAfterStyle(before, targets.length > 0 && changed, veilBefore !== veilKey());
-  // A preview schedules its frame; commit that frame here so nothing is left pending after the click.
-  flushRender();
+  // A preview schedules an unclipped frame; if it already ran, the partial repaint above can differ
+  // by a pixel along a soft shadow's clip edge. Repaint the whole frame, so the committed picture is
+  // identical to any full repaint that follows.
+  render();
 }
 function cancelTx(): void {
   if (!tx || tx.done) return;
@@ -1213,9 +1214,12 @@ function drawShape(context: CanvasRenderingContext2D, shape: Shape): void {
   if (shape.kind === "path") {
     if (shape.tool === "highlight") context.lineCap = "square";
     if (shape.tool === "eraser") {
-      const source = eraseSource ?? baseCanvas;
-      const pattern = source ? context.createPattern(source, "no-repeat") : null;
-      // The pattern comes from the canvas, which can be smaller than the capture.
+      // The capture itself is the pattern, so the stroke removes every mark below it instead of
+      // copying them back. Previously it sampled the live scene, and a pen stroke under the
+      // eraser stayed visible.
+      // The pattern comes from the same base as the repaint; the transform below maps its pixels.
+      const patternFrom = paintScale === previewScale && basePreview ? basePreview : baseCanvas;
+      const pattern = patternFrom ? context.createPattern(patternFrom, "no-repeat") : null;
       if (pattern && paintScale !== 1) pattern.setTransform(new DOMMatrix([paintScale, 0, 0, paintScale, 0, 0]));
       context.strokeStyle = pattern ?? s.stroke;
       context.lineWidth = Math.max(s.width, 2);
@@ -1404,6 +1408,8 @@ interface BlurCache {
 }
 const blurCache = new Map<number, BlurCache>();
 const BLUR_CACHE_ENTRIES = 2;
+/** A capture above this many pixels opens at half preview, so editing starts quickly. */
+const AUTO_PREVIEW_PIXELS = 32_000_000;
 /** Total RGBA budget for cached blur layers; the least recently drawn entry is dropped first. */
 const BLUR_CACHE_BYTES = 80 * 1024 * 1024;
 /** A single full-resolution copy larger than this is skipped; the reduced copy still serves. */
@@ -1690,21 +1696,6 @@ function paintBlur(
 }
 
 /** Captures the part of the current canvas an eraser reads as its pattern source. */
-function captureScene(
-  context: CanvasRenderingContext2D,
-  sx: number, sy: number, sw: number, sh: number,
-): HTMLCanvasElement | null {
-  if (!effectSource) effectSource = document.createElement("canvas");
-  const source = effectSource;
-  source.width = sw;
-  source.height = sh;
-  const sctx = source.getContext("2d");
-  if (!sctx) return null;
-  sctx.clearRect(0, 0, sw, sh);
-  sctx.drawImage(context.canvas, sx / paintScale, sy / paintScale, sw / paintScale, sh / paintScale, 0, 0, sw, sh);
-  return source;
-}
-
 function paintEffect(
   context: CanvasRenderingContext2D,
   kind: "blur" | "pixelate",
@@ -1775,26 +1766,7 @@ function paintVeil(context: CanvasRenderingContext2D, shape: Shape, style: Style
 
 /** Draws one mark at its layer: effects sample what is beneath, blends use an isolated buffer. */
 function paintMark(context: CanvasRenderingContext2D, shape: Shape, style: Style): void {
-  // The eraser restores whatever is below it at its layer: a dim, a shape or the capture.
-  if (shape.kind === "path" && shape.tool === "eraser") {
-    const b = inflate(boundsOf(shape, style), Math.max(2, style.width) + 2);
-    const sx = Math.max(0, Math.floor(b.x));
-    const sy = Math.max(0, Math.floor(b.y));
-    const ex = Math.min(imageW, Math.ceil(b.x + b.w));
-    const ey = Math.min(imageH, Math.ceil(b.y + b.h));
-    const sw = ex - sx;
-    const sh = ey - sy;
-    const source = sw > 0 && sh > 0 ? captureScene(context, sx, sy, sw, sh) : null;
-    if (source) {
-      eraseSource = source;
-      context.save();
-      context.translate(-sx, -sy);
-      drawShape(context, shape);
-      context.restore();
-      eraseSource = null;
-      return;
-    }
-  }
+  // The eraser paints the capture back; see drawShape, where its pattern is made.
   if (shape.kind === "box" && (shape.tool === "blur" || shape.tool === "pixelate")) {
     // A mark can be dragged or resized past the capture edge. The visible part is both the sample
     // and the destination rectangle, so the effect stays exactly under its frame instead of being
@@ -1861,16 +1833,31 @@ function paintRegion(context: CanvasRenderingContext2D, region: Box | null, scal
     for (const id of [...blurCache.keys()]) if (!live.has(id)) forgetBlur(id);
   }
   context.save();
+  // The capture is drawn with no filter, shadow or alpha of its own. A mark that leaked one of
+  // those into the context would otherwise tint the base's edge on the next repaint, which is what
+  // put a faint pink column beside a text shadow after a scrub.
+  context.filter = "none";
+  context.shadowColor = "transparent";
+  context.shadowBlur = 0;
+  context.shadowOffsetX = 0;
+  context.shadowOffsetY = 0;
+  context.globalAlpha = 1;
+  const scaled = scale === previewScale && basePreview ? basePreview : null;
+  const source = scaled ?? baseCanvas;
   if (clip) {
     context.beginPath();
     context.rect(clip.x, clip.y, clip.w, clip.h);
     context.clip();
     context.clearRect(clip.x, clip.y, clip.w, clip.h);
-    context.drawImage(baseCanvas, clip.x, clip.y, clip.w, clip.h, clip.x, clip.y, clip.w, clip.h);
+    const sx = scaled ? clip.x / scale : clip.x;
+    const sy = scaled ? clip.y / scale : clip.y;
+    const sw = scaled ? clip.w / scale : clip.w;
+    const sh = scaled ? clip.h / scale : clip.h;
+    context.drawImage(source, sx, sy, sw, sh, clip.x, clip.y, clip.w, clip.h);
   } else {
     // A full repaint replaces every pixel in one blit; clearing first would double the read/write.
     context.globalCompositeOperation = "copy";
-    context.drawImage(baseCanvas, 0, 0);
+    context.drawImage(source, 0, 0, scaled ? scaled.width : imageW, scaled ? scaled.height : imageH, 0, 0, imageW, imageH);
     context.globalCompositeOperation = "source-over";
   }
   // Bottom to top. Each veil paints at its own depth, so a text layer above a dimmed shape is not
@@ -2838,6 +2825,17 @@ function applySurface(): void {
   if (!baseImage || !imageW || !imageH) return;
   canvas.width = Math.max(1, Math.ceil(imageW / previewScale));
   canvas.height = Math.max(1, Math.ceil(imageH / previewScale));
+  // One scaled copy of the capture, made when the surface changes, never per frame.
+  if (!basePreview) basePreview = document.createElement("canvas");
+  if (basePreview.width !== canvas.width || basePreview.height !== canvas.height) {
+    basePreview.width = canvas.width;
+    basePreview.height = canvas.height;
+  }
+  const bctx = basePreview.getContext("2d");
+  if (bctx) {
+    bctx.clearRect(0, 0, basePreview.width, basePreview.height);
+    bctx.drawImage(baseImage, 0, 0, imageW, imageH, 0, 0, basePreview.width, basePreview.height);
+  }
   // Resizing resets the context, so the capture-to-canvas scale is applied on every surface change.
   ctx.setTransform(1 / previewScale, 0, 0, 1 / previewScale, 0, 0);
   applyZoom(viewScale);
@@ -2915,11 +2913,9 @@ function drawBase(): void {
   if (!baseImage) return;
   imageW = baseImage.naturalWidth;
   imageH = baseImage.naturalHeight;
-  baseCanvas = document.createElement("canvas");
-  baseCanvas.width = imageW;
-  baseCanvas.height = imageH;
-  const bctx = baseCanvas.getContext("2d");
-  if (bctx) bctx.drawImage(baseImage, 0, 0);
+  // The decoded image is the only base. applySurface() draws it once into a canvas at the on-screen
+  // size; repaints blit that canvas, which is smaller than the capture by the preview scale.
+  baseCanvas = baseImage;
   pixel = document.createElement("canvas");
   layerBuffer = document.createElement("canvas");
   applySurface();
@@ -4312,11 +4308,14 @@ function wire(): void {
         if (event.shiftKey) redo(); else undo();
         return;
       }
+      if ((event.ctrlKey || event.metaKey) && typingKey === "s") { event.preventDefault(); primaryAction(); return; }
       if (event.key === "Escape") { cancelTx(); typing.blur(); }
       return;
     }
     const interactive = target?.closest<HTMLElement>("button, a, [role='button']");
     const key = event.key.toLowerCase();
+    // Ctrl/Cmd+S saves (or copies) the same way Enter does, and never opens the browser's Save page.
+    if ((event.ctrlKey || event.metaKey) && key === "s") { event.preventDefault(); primaryAction(); return; }
     if ((event.ctrlKey || event.metaKey) && key === "a") { event.preventDefault(); selectAll(); return; }
     if ((event.ctrlKey || event.metaKey) && key === "z") {
       event.preventDefault(); if (event.shiftKey) redo(); else undo(); return;
@@ -4476,7 +4475,7 @@ async function init(): Promise<void> {
   }
   pending = image;
   try {
-    imageUrl = URL.createObjectURL(base64ToBlob(image.base64, image.mime));
+    imageUrl = URL.createObjectURL(image.blob);
     const img = new Image();
     await new Promise<void>((resolve, reject) => {
       img.onload = () => resolve();
@@ -4485,7 +4484,17 @@ async function init(): Promise<void> {
     });
     baseImage = img;
     await loadPreview();
+    // Tens of megapixels repaint slowly at full resolution. Start at half when the saved choice is
+    // full, so the editor opens quickly; the Preview control still changes it, and Save and Copy
+    // always write every pixel.
+    const reducedForSize = previewSetting.choice === "full"
+      && img.naturalWidth * img.naturalHeight > AUTO_PREVIEW_PIXELS;
+    if (reducedForSize) {
+      previewSetting = { choice: "half", percent: previewSetting.percent };
+      previewScale = previewScaleFor(previewSetting);
+    }
     drawBase();
+    syncPreviewControls();
     scaleDefaults();
     fitView();
     saveBtn.disabled = false;
@@ -4493,7 +4502,7 @@ async function init(): Promise<void> {
     updateHistoryButtons();
     renderLayers();
     render();
-    setStatus("Ready");
+    setStatus(reducedForSize ? `${previewSummary(previewSetting)} · Save writes ${imageW} × ${imageH} px` : "Ready");
     console.info(`Spectra Capture: annotation editor ready (${imageW} × ${imageH} px).`);
   } catch {
     setStatus("Could not open the image", "error");

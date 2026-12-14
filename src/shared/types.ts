@@ -18,12 +18,27 @@ export function isDelay(value: number): value is Delay {
   return (DELAY_OPTIONS as readonly number[]).includes(value);
 }
 
-/** Allowed pixel densities. A fixed list keeps the output sizes predictable. */
-export const DPR_OPTIONS = [1, 1.5, 2, 3] as const;
-export type Dpr = (typeof DPR_OPTIONS)[number];
+/**
+ * The densities the menu offers. Anything above 3× is only usable when the chosen size allows it;
+ * the popup computes that per size and mode, so this list is a ladder, not a promise.
+ */
+export const DPR_LADDER = [1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 16] as const;
+/** A density is any half-step; the real maximum is computed per size and mode. */
+export type Dpr = number;
 
-export function isDpr(value: number): value is Dpr {
-  return (DPR_OPTIONS as readonly number[]).includes(value);
+/**
+ * A safety ceiling for input validation only. The real maximum is computed per size from the
+ * canvas and the machine's pixel budget, so a small viewport can go far past 16×.
+ */
+export const MAX_DPR = 128;
+
+/** True for 1× to 128× in half steps. The size limits are checked separately. */
+export function isDpr(value: unknown): value is Dpr {
+  return typeof value === "number"
+    && Number.isFinite(value)
+    && value >= 1
+    && value <= MAX_DPR
+    && Math.abs(value * 2 - Math.round(value * 2)) < 1e-9;
 }
 
 /** How the saved file is named. "size" is the generic default and never uses page data. */

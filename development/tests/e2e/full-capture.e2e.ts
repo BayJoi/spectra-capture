@@ -4,10 +4,11 @@
  * runs: popup -> service worker -> chrome.debugger -> screenshot -> offscreen blob ->
  * chrome.downloads -> a PNG on disk, whose exact pixel size is then read from its header.
  *
- * Five captures: a visible area at 2x, a visible area at 1x, a full page of the 12000 px fixture
- * (which exercises tiling and stitching), a dragged area, and a clicked element. The last two are
- * driven from inside the page, because the picker closes the popup tab and our own CDP session
- * would block the worker's debugger.
+ * Seven captures: a visible area at 2x, a visible area at 1x, a full page of the 12000 px fixture
+ * (which exercises tiling and stitching), a dragged area, a clicked element, and two full pages of
+ * the sticky-after-the-first-screen fixture, one with hiding off and one with After the first screen
+ * on. The last four are driven from inside the page, because the picker closes the popup tab and our
+ * own CDP session would block the worker's debugger.
  *
  *   CHROME_PATH="/path/to/chromium" bun development/tests/e2e/full-capture.e2e.ts
  *   CHROME_PATH=... SPECTRA_DIST=/some/built/folder bun development/tests/e2e/full-capture.e2e.ts
@@ -16,7 +17,9 @@ import { mkdir, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { DEFAULT_PREFS } from "../../../src/settings/settings-store";
+import { en } from "../../../src/i18n/en";
 import { DevToolsTransport, clearProfile, createChecks, launchBrowser, serveFolder, tempProfile } from "./devtools";
+import { registerFolder } from "../browser-cleanup";
 
 const binary = process.env.CHROME_PATH;
 if (!binary) {
@@ -26,9 +29,13 @@ if (!binary) {
 
 const DIST = (process.env.SPECTRA_DIST ?? join(import.meta.dir, "../../../dist")).replace(/\\/g, "/");
 const FIXTURES = join(import.meta.dir, "../fixtures");
-const OUT = join(process.env.TMPDIR ?? process.env.TEMP ?? tmpdir(), `spectra-e2e-capture-${process.pid}`);
+// A folder of its own: the browser profile also lives under "spectra-e2e-capture-<pid>", so sharing
+// the name put Chrome's profile files next to the captures.
+const OUT = join(process.env.TMPDIR ?? process.env.TEMP ?? tmpdir(), `spectra-e2e-output-${process.pid}`);
 await rm(OUT, { recursive: true, force: true });
 await mkdir(OUT, { recursive: true });
+// A failed or interrupted run must not leave its captures and profile behind.
+registerFolder(OUT);
 
 const server = serveFolder(FIXTURES, "/normal-page.html");
 const base = `http://127.0.0.1:${server.port}`;
@@ -126,7 +133,7 @@ async function downloadFile(known: Set<string>): Promise<string> {
     if (file) return join(OUT, file);
     await Bun.sleep(100);
   }
-  throw new Error("no file was written by the capture");
+  throw new Error(`no file was written by the capture (folder: ${(await readdir(OUT)).join(", ") || "empty"})`);
 }
 
 /** The script that sets the popup form: mode, size and density. */
@@ -299,20 +306,156 @@ if (elementFile) {
   check("the clicked element saves its own size at 2×", size.width === width && size.height === height, `${size.width}×${size.height} from ${Math.round(box.width)}×${Math.round(box.height)} CSS px`);
 }
 
+// The editor handoff: with Annotate on, the worker stores the image as a Blob in IndexedDB and the
+// editor must open it at full size. This is the only path that reads the pending record for real.
+await popupEval(`return chrome.storage.local.set({ prefs: ${JSON.stringify({ ...DEFAULT_PREFS, annotate: true, saveAs: false, folderOn: false, notifications: false })} }).then(() => null);`);
+await send("Page.reload");
+await Bun.sleep(800);
+await waitForPopup();
+await socket.send("Target.activateTarget", { targetId: pageId });
+await popupEval(formScript("viewport", 800, 600, 2));
+await popupEval(`document.getElementById('capture').click(); return null;`);
+if (await waitForJob("the annotate capture", readerEval)) {
+  let annotateId = "";
+  for (let attempt = 0; attempt < 60 && !annotateId; attempt++) {
+    const { targetInfos } = await socket.send<{ targetInfos: Array<{ targetId: string; url: string }> }>("Target.getTargets");
+    annotateId = targetInfos.find((t) => t.url.endsWith("/annotate.html"))?.targetId ?? "";
+    if (!annotateId) await Bun.sleep(200);
+  }
+  if (!annotateId) {
+    const { targetInfos } = await socket.send<{ targetInfos: Array<{ type: string; url: string }> }>("Target.getTargets");
+    const recent = await readerEval<Array<{ message: string }>>(
+      "return chrome.storage.session.get('logs').then((s) => Array.isArray(s.logs) ? s.logs.slice(-6) : []);");
+    check("the annotation editor opens", false,
+      `targets: ${targetInfos.map((t) => `${t.type} ${t.url}`).join(" | ")} · logs: ${recent.map((e) => e.message).join(" / ")}`);
+  } else {
+    const editor = new DevToolsTransport(new Map([[5, await targetSocket(annotateId)]]));
+    await editor.attach(5);
+    // The editor fills #dims only after it reads the record from IndexedDB and decodes the Blob;
+    // that can take a moment on a busy machine, so poll instead of reading once.
+    let dims = "";
+    for (let attempt = 0; attempt < 50 && !dims.includes("1600 × 1200"); attempt++) {
+      dims = await evaluator(editor, 5)<string>("return document.getElementById('dims').textContent;");
+      if (!dims.includes("1600 × 1200")) await Bun.sleep(200);
+    }
+    check("the editor opens the capture from its Blob at full size", dims.includes("1600 × 1200"), dims);
+    await editor.detach(5);
+    await socket.send("Target.closeTarget", { targetId: annotateId });
+  }
+}
+
+/**
+ * Samples a vertical strip of the saved PNG inside the page. Says whether any pixel in the strip is
+ * the fixture's sticky-nav red. The image never leaves the machine: it is passed as a data URL to a
+ * canvas in the local test page.
+ */
+async function navRedIn(file: string, from: number, to: number): Promise<boolean> {
+  const dataUrl = `data:image/png;base64,${(await readFile(file)).toString("base64")}`;
+  await transport.attach(1);
+  try {
+    return await evaluator(transport, 1)<boolean>(`
+      const img = new Image();
+      img.src = ${JSON.stringify(dataUrl)};
+      return new Promise((resolve) => {
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+          const context = canvas.getContext('2d');
+          context.drawImage(img, 0, 0);
+          const strip = context.getImageData(0, ${from}, 1, ${to - from}).data;
+          let hit = false;
+          for (let i = 0; i < strip.length; i += 4) {
+            if (strip[i] > 150 && strip[i + 1] < 110 && strip[i + 2] < 110) hit = true;
+          }
+          resolve(hit);
+        };
+        img.onerror = () => resolve(false);
+      });`);
+  } finally {
+    await transport.detach(1);
+  }
+}
+
+// After the first screen: the full page is split into a first screen and the rest, and the sticky
+// elements are hidden only after that first screen. This is the only automated run of that split,
+// so it is checked twice: once with nothing hidden (the sticky nav must be in the picture) and once
+// with the switch on (same height, nav gone). A dropped slice would change the saved height.
+await popupEval(`return chrome.storage.local.set({ prefs: ${JSON.stringify({ ...DEFAULT_PREFS, saveAs: false, folderOn: false, notifications: false })} }).then(() => null);`);
+await send("Page.reload");
+// A reload keeps the old document readable for a moment; wait until the fresh popup has applied the
+// stored preferences, or the form below would be driven on the page that is about to go away.
+for (let attempt = 0; attempt < 100; attempt++) {
+  const ready = await popupEval<{ ready: boolean; annotate: boolean }>(
+    `return { ready: document.readyState === 'complete', annotate: document.getElementById('annotate').checked };`);
+  if (ready.ready && !ready.annotate) break;
+  await Bun.sleep(100);
+}
+await socket.send("Target.activateTarget", { targetId: pageId });
+await transport.attach(1);
+await transport.send(1, "Page.navigate", { url: `${base}/sticky-after-first.html` });
+await Bun.sleep(1500);
+const stickyPageHeight = await evaluator(transport, 1)<number>("return Math.ceil(document.scrollingElement.scrollHeight);");
+await transport.detach(1);
+const tickScript = (on: boolean): string => `
+  const tick = (id, checked) => {
+    const box = document.getElementById(id);
+    box.checked = checked;
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  tick('annotate', false);
+  tick('hide-fixed', ${on});
+  tick('hide-fixed-after', ${on});
+  return null;`;
+
+/** Presses CAPTURE on the current form, waits for the job and returns the new file. */
+async function captureAndFile(label: string, known: Set<string>): Promise<string | null> {
+  await popupEval(`return chrome.storage.session.remove('job').then(() => null);`);
+  await popupEval(`document.getElementById('capture').click(); return null;`);
+  return (await waitForJob(label)) ? downloadFile(known) : null;
+}
+
+await popupEval(formScript("fullpage", 800, 600, 1));
+await popupEval(tickScript(false));
+const plainKnown = new Set(await readdir(OUT));
+const plainFile = await captureAndFile("the full page with nothing hidden", plainKnown);
+if (plainFile) {
+  const size = await pngSize(plainFile);
+  check("the full page with nothing hidden saves the whole height",
+    size.width === 800 && size.height === stickyPageHeight, `${size.width}×${size.height} against ${stickyPageHeight} CSS px`);
+  check("the sticky nav is in the picture when nothing is hidden",
+    await navRedIn(plainFile, 700, 748), "nav red found at its place, y = 700-748");
+}
+
+await popupEval(tickScript(true));
+const stickyKnown = new Set(await readdir(OUT));
+const stickyFile = await captureAndFile("the after-the-first-screen full page", stickyKnown);
+if (stickyFile) {
+  const size = await pngSize(stickyFile);
+  check("the first-screen split saves the whole page height",
+    size.width === 800 && size.height === stickyPageHeight, `${size.width}×${size.height} against ${stickyPageHeight} CSS px`);
+  check("the nav below the first screen is hidden after it",
+    !(await navRedIn(stickyFile, 0, stickyPageHeight)), "no nav red anywhere in the split picture");
+}
+const splitLog = await readerEval<Array<{ message: string }>>(
+  `return chrome.storage.session.get('logs').then((s) => Array.isArray(s.logs) ? s.logs : []);`);
+check("the worker logged the after-the-first-screen hide",
+  splitLog.some((entry) => entry.message === en.logs.fixedHiddenAfterFirst), "Sticky elements kept on the first screen and hidden after it.");
+
 /** Counts the finished downloads, waiting up to 15 s for the last one to leave `in_progress`. */
 async function completeDownloads(): Promise<number> {
   const deadline = Date.now() + 15_000;
   let count = 0;
-  while (count < 5 && Date.now() < deadline) {
+  while (count < 7 && Date.now() < deadline) {
     count = await readerEval<number>(
       `return chrome.downloads.search({ state: 'complete' }).then((items) => items.length);`);
-    if (count < 5) await Bun.sleep(250);
+    if (count < 7) await Bun.sleep(250);
   }
   return count;
 }
 
 const downloads = await completeDownloads();
-check("every capture finished as a complete download", downloads >= 5, `${downloads} complete downloads`);
+check("every capture finished as a complete download", downloads >= 7, `${downloads} complete downloads`);
 
 const logs = await readerEval<Array<{ level: string; message: string }>>(
   `return chrome.storage.session.get('logs').then((s) => Array.isArray(s.logs) ? s.logs : []);`);
