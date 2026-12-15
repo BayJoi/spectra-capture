@@ -33,9 +33,9 @@ Update the matching document in the same commit:
 | Change | Document to update |
 | --- | --- |
 | New API support | `COMPATIBILITY.md`, `BUILDS.md`, `INSTALL.txt` |
-| New permission or capture mode | `SECURITY.md`, `BUILDS.md`, `COMPATIBILITY.md`, README features |
+| New permission or capture mode | `SECURITY.md`, `BUILDS.md`, `COMPATIBILITY.md`, README |
 | Visual / motion / font change | `DESIGN.md`, `RESEARCH.md` if the research behind it changed |
-| New command or test | `TESTING.md`, README command table, `package.json` |
+| New command or test | `TESTING.md`, README, `package.json` |
 | New dependency or licence | `licenses/THIRD_PARTY_LICENSES.txt`, `NOTICE` if attribution is required |
 | Any of the above | `docs/README.md` index if a file was added |
 
