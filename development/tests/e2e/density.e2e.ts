@@ -98,7 +98,7 @@ const popupEval = evaluator(transport, 2);
 async function waitForPopup(): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt++) {
     const ready = await send<{ result: { value: boolean } }>("Runtime.evaluate", {
-      expression: "document.readyState === 'complete' && !!document.getElementById('capture')",
+      expression: "document.readyState === 'complete' && document.documentElement?.dataset.ready === 'true' && !!document.getElementById('capture')",
       returnByValue: true,
     });
     if (ready.result.value) return;
@@ -283,8 +283,14 @@ if (wants("max")) {
 }
 // A phone viewport is limited by the machine, so its maximum is far past 16×.
 if (wants("small")) await run("case 10: small", 1, "viewport", 390, 844, "max");
-// The largest CSS size the fields accept: 16K wide at 1× is one screenshot side.
+// A wide picture at the old 16K step, tiled now that the CSS size limit is 65 535 px.
 if (wants("16k")) await run("case 11: 16K", 1, "viewport", 16384, 200, 1);
+// The old 32,767 px side, kept as a tiled capture case.
+if (wants("32k")) await run("case 12: 32K", 1, "viewport", 32767, 200, 1);
+// Chromium's actual largest canvas side at 1×: 65 535 px wide.
+if (wants("65k")) await run("case 13: 65K", 1, "viewport", 65535, 200, 1);
+// A full page at 3× is 1 200 × 36 000 px: past the old 32,767 side, inside the 65,535 side.
+if (wants("tall")) await run("case 14: tall 36K", 3, "fullpage", 400, 6000, 3, 12_000);
 // Every density the menu offers at a small size is applied exactly, step by step.
 if (wants("steps")) {
   await popupEval(`return __density.set('viewport', 800, 600);`);

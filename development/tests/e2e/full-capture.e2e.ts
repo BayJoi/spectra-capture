@@ -4,11 +4,13 @@
  * runs: popup -> service worker -> chrome.debugger -> screenshot -> offscreen blob ->
  * chrome.downloads -> a PNG on disk, whose exact pixel size is then read from its header.
  *
- * Seven captures: a visible area at 2x, a visible area at 1x, a full page of the 12000 px fixture
- * (which exercises tiling and stitching), a dragged area, a clicked element, and two full pages of
- * the sticky-after-the-first-screen fixture, one with hiding off and one with After the first screen
- * on. The last four are driven from inside the page, because the picker closes the popup tab and our
- * own CDP session would block the worker's debugger.
+ * Thirteen captures, twelve downloads and one editor handoff: a visible area at 2x, a visible area
+ * at 1x, a full page of the 12000 px fixture (which exercises tiling and stitching), Area at 1×,
+ * 2×, 6× and the highest density the current machine allows (including a large tiled pick that
+ * needs confirmation), Element at 2×, 6× and the highest density, an annotation handoff, and two
+ * full pages of the sticky-after-the-first-screen fixture, one with hiding off and one with After
+ * the first screen on. Picks are driven from inside the page, because the picker closes the popup
+ * tab and our own CDP session would block the worker's debugger.
  *
  *   CHROME_PATH="/path/to/chromium" bun development/tests/e2e/full-capture.e2e.ts
  *   CHROME_PATH=... SPECTRA_DIST=/some/built/folder bun development/tests/e2e/full-capture.e2e.ts
@@ -88,7 +90,7 @@ await send("Runtime.enable");
 async function waitForPopup(): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt++) {
     const ready = await send<{ result: { value: boolean } }>("Runtime.evaluate", {
-      expression: "document.readyState === 'complete' && !!document.getElementById('capture')",
+      expression: "document.readyState === 'complete' && document.documentElement?.dataset.ready === 'true' && !!document.getElementById('capture')",
       returnByValue: true,
     });
     if (ready.result.value) return;
@@ -128,7 +130,7 @@ async function pngSize(file: string): Promise<{ width: number; height: number }>
  * `.png` that is not in `known` is complete.
  */
 async function downloadFile(known: Set<string>): Promise<string> {
-  for (let attempt = 0; attempt < 100; attempt++) {
+  for (let attempt = 0; attempt < 600; attempt++) {
     const file = (await readdir(OUT)).find((name) => name.endsWith(".png") && !known.has(name));
     if (file) return join(OUT, file);
     await Bun.sleep(100);
@@ -204,7 +206,7 @@ async function openPopup(): Promise<<T>(body: string) => Promise<T>> {
   await tab.attach(4);
   const run = evaluator(tab, 4);
   for (let attempt = 0; attempt < 100; attempt++) {
-    if (await run<boolean>("return !!document.getElementById('capture');")) return run;
+    if (await run<boolean>("return document.documentElement?.dataset.ready === 'true' && !!document.getElementById('capture');")) return run;
     await Bun.sleep(100);
   }
   throw new Error("the popup tab did not load");
@@ -221,18 +223,24 @@ const POINTER = `const fire = (type, x, y, buttons) => window.dispatchEvent(new 
     isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons, clientX: x, clientY: y,
   }));`;
 
-const AUTO_DRAG = `(() => {
+/** A drag from one point to another once the picker overlay appears. */
+function autoDrag(x1: number, y1: number, x2: number, y2: number): string {
+  return `(() => {
   ${POINTER}
   const observer = new MutationObserver(() => {
     if (!document.querySelector('[data-spectra-picker]')) return;
     observer.disconnect();
-    fire('pointerdown', 100, 100, 1);
-    fire('pointermove', 250, 200, 1);
-    fire('pointermove', 400, 300, 1);
-    fire('pointerup', 400, 300, 0);
+    fire('pointerdown', ${x1}, ${y1}, 1);
+    fire('pointermove', ${Math.round((x1 + x2) / 2)}, ${Math.round((y1 + y2) / 2)}, 1);
+    fire('pointermove', ${x2}, ${y2}, 1);
+    fire('pointerup', ${x2}, ${y2}, 0);
   });
   observer.observe(document.documentElement, { childList: true, subtree: true });
 })()`;
+}
+
+const AUTO_DRAG = autoDrag(100, 100, 400, 300);
+const BIG_DRAG = autoDrag(10, 20, 1010, 720);
 
 /**
  * Installed the same way as `AUTO_DRAG`, for Element mode: it hovers the first paragraph, records
@@ -255,7 +263,7 @@ const AUTO_CLICK = `(() => {
 
 /** Waits for the worker's job to stop running, and checks that it finished. */
 async function waitForJob(label: string, read: <T>(body: string) => Promise<T> = readerEval): Promise<boolean> {
-  const deadline = Date.now() + 90_000;
+  const deadline = Date.now() + 180_000;
   let job: { status: string; code?: string } | null = null;
   while (Date.now() < deadline) {
     job = await read<{ status: string; code?: string } | null>(`return chrome.storage.session.get('job').then((s) => s.job ?? null);`);
@@ -266,12 +274,25 @@ async function waitForJob(label: string, read: <T>(body: string) => Promise<T> =
   return job?.status === "done";
 }
 
+/** Reads the highest density the popup offers for a viewport size. */
+async function highestDpr(width: number, height: number): Promise<number> {
+  const popup = await openPopup();
+  await popup(formScript("region", width, height, 1));
+  return popup<number>(`return Number(Array.from(document.getElementById('dpr').options).pop()?.value ?? 0);`);
+}
+
 /**
  * One pick mode: installs the drag or click in the page, presses CAPTURE and waits for the saved
- * file. The picker runs before the viewport is emulated, so the pick is in the real window's CSS
+ * file. The worker emulates the viewport before showing the picker, so the pick is in viewport CSS
  * pixels, and the file is that box times the chosen density.
  */
-async function pickCapture(mode: "region" | "element", install: string): Promise<string | null> {
+async function pickCapture(
+  mode: "region" | "element",
+  install: string,
+  dpr: number,
+  width = 1024,
+  height = 768,
+): Promise<{ file: string | null; box: { width: number; height: number } | null }> {
   await transport.attach(1);
   await transport.send(1, "Page.navigate", { url: `${base}/normal-page.html` });
   await Bun.sleep(1200);
@@ -280,30 +301,68 @@ async function pickCapture(mode: "region" | "element", install: string): Promise
 
   const known = new Set(await readdir(OUT));
   const popup = await openPopup();
-  await popup(formScript(mode, 1024, 768, 2));
+  await popup(formScript(mode, width, height, dpr));
   await socket.send("Target.activateTarget", { targetId: pageId });
   await popup(`document.getElementById('capture').click(); return null;`);
-  const label = mode === "region" ? "the dragged area" : "the clicked element";
-  return (await waitForJob(label)) ? downloadFile(known) : null;
+  const label = `${mode === "region" ? "the dragged area" : "the clicked element"} at ${dpr}×`;
+  const file = (await waitForJob(label)) ? await downloadFile(known) : null;
+  let box: { width: number; height: number } | null = null;
+  if (mode === "element") {
+    await transport.attach(1);
+    box = await evaluator(transport, 1)<{ width: number; height: number }>("return window.__spectraTestRect ?? null;");
+    await transport.detach(1);
+  }
+  return { file, box };
 }
 
-// Area: a 300 × 200 drag at 2× must save 600 × 400.
-const areaFile = await pickCapture("region", AUTO_DRAG);
-if (areaFile) {
-  const size = await pngSize(areaFile);
-  check("area 300×200 at 2× saves 600×400", size.width === 600 && size.height === 400, `${size.width}×${size.height}`);
+// Area at several densities: the same 300 × 200 drag scales by the chosen density.
+for (const dpr of [1, 2, 6]) {
+  const { file } = await pickCapture("region", AUTO_DRAG, dpr);
+  if (file) {
+    const size = await pngSize(file);
+    check(`area 300×200 at ${dpr}× saves ${300 * dpr}×${200 * dpr}`,
+      size.width === 300 * dpr && size.height === 200 * dpr, `${size.width}×${size.height}`);
+  }
 }
 
-// Element: the clicked paragraph must save its own box at 2×.
-const elementFile = await pickCapture("element", AUTO_CLICK);
-if (elementFile) {
-  await transport.attach(1);
-  const box = await evaluator(transport, 1)<{ width: number; height: number }>("return window.__spectraTestRect ?? null;");
-  await transport.detach(1);
-  const size = await pngSize(elementFile);
-  const width = Math.round(box.width * 2);
-  const height = Math.round(box.height * 2);
-  check("the clicked element saves its own size at 2×", size.width === width && size.height === height, `${size.width}×${size.height} from ${Math.round(box.width)}×${Math.round(box.height)} CSS px`);
+// Element at several densities: the clicked paragraph keeps its own box times the density.
+for (const dpr of [2, 6]) {
+  const { file, box } = await pickCapture("element", AUTO_CLICK, dpr);
+  if (file && box) {
+    const size = await pngSize(file);
+    // The picker rounds the CSS box to whole pixels first, then the density multiplies it.
+    const expectedW = Math.round(box.width) * dpr;
+    const expectedH = Math.round(box.height) * dpr;
+    check(`the clicked element at ${dpr}× saves its own box times ${dpr}`,
+      size.width === expectedW && size.height === expectedH,
+      `${size.width}×${size.height} from ${box.width}×${box.height} CSS px`);
+  }
+}
+
+// The highest density the current machine offers must work for both pick modes. When the large
+// Area pick is past the confirmation size, the pick itself counts as its confirmation.
+const maxDpr = await highestDpr(1024, 768);
+check("the density menu offers a computed maximum", maxDpr >= 1, `${maxDpr}×`);
+{
+  const { file } = await pickCapture("region", BIG_DRAG, maxDpr, 1024, 768);
+  if (file) {
+    const size = await pngSize(file);
+    const width = Math.round(1000 * maxDpr);
+    const height = Math.round(700 * maxDpr);
+    check(`a large area at the maximum ${maxDpr}× saves the full picked size`,
+      size.width === width && size.height === height, `${size.width}×${size.height}`);
+  }
+}
+{
+  const { file, box } = await pickCapture("element", AUTO_CLICK, maxDpr, 1024, 768);
+  if (file && box) {
+    const size = await pngSize(file);
+    const expectedW = Math.round(box.width) * maxDpr;
+    const expectedH = Math.round(box.height) * maxDpr;
+    check(`an element at the maximum ${maxDpr}× saves its own box times ${maxDpr}`,
+      size.width === expectedW && size.height === expectedH,
+      `${size.width}×${size.height} from ${box.width}×${box.height} CSS px`);
+  }
 }
 
 // The editor handoff: with Annotate on, the worker stores the image as a Blob in IndexedDB and the
@@ -442,20 +501,20 @@ const splitLog = await readerEval<Array<{ message: string }>>(
 check("the worker logged the after-the-first-screen hide",
   splitLog.some((entry) => entry.message === en.logs.fixedHiddenAfterFirst), "Sticky elements kept on the first screen and hidden after it.");
 
-/** Counts the finished downloads, waiting up to 15 s for the last one to leave `in_progress`. */
+/** Counts the finished downloads, waiting until all 12 captures have left `in_progress`. */
 async function completeDownloads(): Promise<number> {
-  const deadline = Date.now() + 15_000;
+  const deadline = Date.now() + 60_000;
   let count = 0;
-  while (count < 7 && Date.now() < deadline) {
+  while (count < 12 && Date.now() < deadline) {
     count = await readerEval<number>(
       `return chrome.downloads.search({ state: 'complete' }).then((items) => items.length);`);
-    if (count < 7) await Bun.sleep(250);
+    if (count < 12) await Bun.sleep(250);
   }
   return count;
 }
 
 const downloads = await completeDownloads();
-check("every capture finished as a complete download", downloads >= 7, `${downloads} complete downloads`);
+check("every capture finished as a complete download", downloads >= 12, `${downloads} complete downloads`);
 
 const logs = await readerEval<Array<{ level: string; message: string }>>(
   `return chrome.storage.session.get('logs').then((s) => Array.isArray(s.logs) ? s.logs : []);`);

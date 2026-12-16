@@ -4,6 +4,7 @@ Start at the [project README](../README.md). These documents go deeper.
 
 | Document | Purpose |
 | --- | --- |
+| [install.md](../install.md) | Beginner install guide (also in plain text as [INSTALL.txt](../INSTALL.txt)). |
 | [COMPATIBILITY.md](COMPATIBILITY.md) | Supported Chromium browsers, supported pages, capture modes and limits. |
 | [BUILDS.md](BUILDS.md) | Build commands, the `dist/` output, target details and validation rules. |
 | [SECURITY.md](SECURITY.md) | Permissions, trust boundaries, mitigations and residual risks. |
@@ -22,10 +23,16 @@ Start at the [project README](../README.md). These documents go deeper.
 | Guide hero | [guide-hero.png](screenshots/guide-hero.png) |
 | Guide sections | [guide-sections.png](screenshots/guide-sections.png) |
 | Guide · full page height rule | [guide-height-rule.png](screenshots/guide-height-rule.png) |
+| Guide · large files and limits | [guide-limits.png](screenshots/guide-limits.png) |
+| Guide · annotation editor | [guide-editor.png](screenshots/guide-editor.png) |
 | Area selection | [area-selection.png](screenshots/area-selection.png) |
 | Element selection | [element-selection.png](screenshots/element-selection.png) |
 | Annotation editor | [annotate-editor.png](screenshots/annotate-editor.png) |
 | Editor tools and selection frame | [annotate-tools.png](screenshots/annotate-tools.png) |
+| Editor footer and Preview | [annotate-footer.png](screenshots/annotate-footer.png) |
+| Large image blocked by default | [annotate-large-blocked.png](screenshots/annotate-large-blocked.png) |
+| Large image warning · step 1 | [annotate-large-warning-1.png](screenshots/annotate-large-warning-1.png) |
+| Large image warning · step 2 | [annotate-large-warning-2.png](screenshots/annotate-large-warning-2.png) |
 
 | Detail crop | File |
 | --- | --- |
@@ -37,9 +44,11 @@ Start at the [project README](../README.md). These documents go deeper.
 | Full page menu | [fullpage-menu.png](screenshots/fullpage-menu.png) |
 | Full page height hint | [fullpage-hint.png](screenshots/fullpage-hint.png) |
 | Options checkboxes | [options-checkboxes.png](screenshots/options-checkboxes.png) |
+| Squoosh and Max PNG options | [squoosh-options.png](screenshots/squoosh-options.png) |
 | Console tools | [console-tools.png](screenshots/console-tools.png) |
 | Capture button | [capture-button.png](screenshots/capture-button.png) |
 | Annotate toggle | [annotate-toggle.png](screenshots/annotate-toggle.png) |
+| Large editor opt-in | [large-editor-toggle.png](screenshots/large-editor-toggle.png) |
 | Settings page | [popup-settings.png](screenshots/popup-settings.png) |
 | Settings groups | [settings-groups.png](screenshots/settings-groups.png) |
 | Settings · options | [settings-list.png](screenshots/settings-list.png) |
@@ -54,7 +63,7 @@ small.
 ## Legal
 
 Project licence: [Apache 2.0](../LICENSE) with [NOTICE](../NOTICE).
-Third-party components, font licence and inspiration credits:
+Third-party components, font licence, bundled Squoosh codecs and inspiration credits:
 [licenses/THIRD_PARTY_LICENSES.txt](../licenses/THIRD_PARTY_LICENSES.txt).
 Font details: [assets/fonts/README.md](../assets/fonts/README.md).
 

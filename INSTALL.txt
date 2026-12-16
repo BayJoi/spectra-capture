@@ -1,4 +1,4 @@
-SPECTRA CAPTURE 0.10.0 - INSTALL GUIDE
+SPECTRA CAPTURE 1.0.0 - INSTALL GUIDE
 =====================================
 
 Spectra Capture is a free extension for Chromium browsers (Chrome, Edge, Brave,
@@ -151,15 +151,36 @@ once with a message in the Console.
 
 PIXEL DENSITY AND LIMITS
 ------------------------
-Density multiplies the chosen CSS size. The list goes from 1x to 16x and adds
-a computed Max row for the current size. A small viewport can go past 16x
-(390 x 844 reaches 28.5x). A large picture is taken in tiles and stitched on
-your computer, so a small graphics card only sizes the tiles. The limit is
-almost your own hardware: a pixel budget that follows your RAM, and the
-browser's canvas (32767 px per side, 268 megapixels in total). The hint names
-the limit that applied, and the menu adjusts a density that no longer fits.
-A picture above 40 MP, or above 40% of the budget, asks for a second press
-of CAPTURE. Above 3x the page is rendered as a real high-density screen, so
+Density multiplies the chosen CSS size. The list has common half-step steps
+and always marks the highest density Chrome can draw for the current size as
+Max. There is no fixed 16x ceiling: a small viewport can reach far more
+(390 x 844 reaches 28.5x on the test machine), and the size fields accept up
+to 65535 CSS pixels per side. A large picture is taken in tiles and stitched
+on your computer, so a small graphics card only sizes the tiles. Chromium's
+canvas fixes the outer limits (65535 px per side, 268 megapixels in total).
+Inside them, the graphics card sets the size of one screenshot tile, and a
+pixel budget follows your RAM. Tile size is 4 MP on 2 GB RAM, then 12, 16 or
+24 MP. On open, the
+extension reads RAM and CPU threads locally, and reads the graphics card's
+texture limit when it captures; exact system RAM is used when available, and
+browser estimates are the fallback. Nothing is sent over the network.
+
+Max PNG size (slow) is an optional checkbox. For PNG only it ignores the RAM
+budget and the 268 MP canvas area and streams the picture in bands to a
+temporary file, up to 65535 x 65535 pixels (CSS input stays at 65535 px per
+side). A 2 GB machine uses 4 MP tiles and 8 MP bands, so it is very slow but
+practical. A streaming PNG is file-only: turn off Annotate and Copy.
+
+Squoosh compression is an optional checkbox. Bundled local OxiPNG and
+MozJPEG codecs make PNG files smaller without quality loss and write smaller
+progressive JPEG files at your quality. They work up to 64 MP, skip streaming
+PNGs, fall back to the standard encoder on failure, and use no network.
+
+The hint names the limit that applied, and
+the menu adjusts a density that no longer fits. A picture above 40 MP, or
+above 40% of the budget, asks for a second press of CAPTURE. For Area and
+Element, the pick itself counts as that confirmation, so a large pick starts
+right away. Above 3x the page is rendered as a real high-density screen, so
 a page that serves different images by density may show a different one.
 
 Browser zoom (Ctrl + / Ctrl -) is not part of the capture. If the tab is not

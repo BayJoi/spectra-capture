@@ -74,10 +74,16 @@ export interface CaptureOptions {
   hideFixed: boolean;
   /** Show the browser's Save As dialog. */
   saveAs: boolean;
+  /** Recompress PNG and JPEG with the bundled Squoosh codecs (OxiPNG, MozJPEG). */
+  squoosh: boolean;
+  /** Allow PNG past the RAM budget and canvas area cap, using the slow streaming PNG writer. */
+  extreme: boolean;
   /** Copy the result to the clipboard after saving. */
   copyToClipboard: boolean;
   /** Open the annotation editor instead of saving immediately. */
   annotate: boolean;
+  /** Open the editor for images with a side above 16,384 px (after a two-step warning). */
+  largeEditor: boolean;
   /**
    * Copy instead of saving when `copyToClipboard` is on. The editor copies its result instead
    * of downloading it. Ignored on its own, so a capture is never silently thrown away.
@@ -123,8 +129,14 @@ export interface Prefs {
   delay: Delay;
   hideFixed: boolean;
   saveAs: boolean;
+  /** Recompress PNG and JPEG with the bundled Squoosh codecs (OxiPNG, MozJPEG). */
+  squoosh: boolean;
+  /** Allow PNG past the RAM budget and canvas area cap, using the slow streaming PNG writer. */
+  extreme: boolean;
   copyToClipboard: boolean;
   annotate: boolean;
+  /** Allow the editor for images with a side above 16,384 px (after a two-step warning). */
+  largeEditor: boolean;
   /** Show a system notification when a screenshot is saved. */
   notifications: boolean;
   /** End an area/element pick automatically after 60 seconds. Off by default. */

@@ -11,6 +11,17 @@
     <link rel="stylesheet" href="motion.css" />
   </head>
   <body>
+    <div class="large-gate" id="large-gate" role="dialog" aria-modal="true" aria-labelledby="large-title" aria-describedby="large-text" hidden>
+      <div class="large-card">
+        <span class="large-eyebrow">Large image warning</span>
+        <h2 id="large-title">This image is very large</h2>
+        <p id="large-text"></p>
+        <div class="large-actions">
+          <button type="button" class="ghost" id="large-cancel">Cancel</button>
+          <button type="button" class="primary" id="large-next">Continue</button>
+        </div>
+      </div>
+    </div>
     <main class="app" id="app" data-enter data-tool="select">
       <header class="masthead">
         <span class="mark"><img src="brand/spectra-mark.svg" alt="" width="30" height="30" /></span>

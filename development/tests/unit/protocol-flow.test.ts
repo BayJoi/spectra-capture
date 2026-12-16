@@ -161,10 +161,12 @@ describe("full-page capture", () => {
 
   test("refuses a page over the canvas side even with a large budget, after measuring it", async () => {
     const fake = new FakeTransport();
-    fake.contentSize = { x: 0, y: 0, width: 1440, height: 12000 };
+    // 400 wide × 12,000 tall at 6× is 2,400 × 72,000 px: past Chromium's 65,535 px side,
+    // while its 172.8 MP stays inside the 32 GB machine's 268.4 MP budget.
+    fake.contentSize = { x: 0, y: 0, width: 400, height: 12000 };
     const harness = makeEnv(fake);
     harness.env.caps = capsForDevice(32);
-    await expect(runCapture("j", fullpage({ width: 1440, height: 900, dpr: 3 }), harness.env)).rejects.toMatchObject({
+    await expect(runCapture("j", fullpage({ width: 400, height: 900, dpr: 6 }), harness.env)).rejects.toMatchObject({
       code: "TOO_LARGE",
     });
     expect(fake.detachCount).toBe(1);
@@ -341,5 +343,42 @@ describe("isCapturableUrl", () => {
     expect(isStorePage("https://microsoftedge.microsoft.com/addons/detail/example/abc")).toBe(true);
     expect(isStorePage("https://chrome.google.com/intl/en/docs")).toBe(false);
     expect(unsupportedErrorCode("https://chromewebstore.google.com/detail/example/abc")).toBe("RESTRICTED_URL");
+  });
+});
+
+describe("large image handling", () => {
+  test("a screenshot above 16,384 px skips Annotate and saves normally by default", async () => {
+    const fake = new FakeTransport();
+    fake.imageWidth = 16_500;
+    fake.imageHeight = 200;
+    const harness = makeEnv(fake);
+    // A GPU cap above the picture keeps this a single shot, so no canvas stitching is needed.
+    harness.env.caps = {
+      maxSide: 32_768,
+      maxPixels: 8_000_000_000,
+      maxSingleShotPixels: 64_000_000,
+      maxTilePixels: 16_000_000,
+      confirmPixels: 100_000_000,
+    };
+    const result = await runCapture("j", viewport({ width: 16_500, height: 200, annotate: true }), harness.env);
+    expect(result).toMatchObject({ width: 16_500, height: 200 });
+    expect(harness.saved).toHaveLength(1);
+    expect(harness.logs.some((l) => l.message.includes("above the 16,384 px editor limit"))).toBe(true);
+  });
+
+  test("streaming PNG refuses Annotate and Copy before attaching to the tab", async () => {
+    const fake = new FakeTransport();
+    const harness = makeEnv(fake);
+    for (const option of [{ annotate: true }, { copyToClipboard: true }]) {
+      await expect(runCapture("j", viewport({
+        width: 32_767,
+        height: 8_193,
+        format: "png",
+        extreme: true,
+        confirmLarge: true,
+        ...option,
+      }), harness.env)).rejects.toMatchObject({ code: "TOO_LARGE", message: expect.stringContaining("Streaming PNG") });
+    }
+    expect(fake.attachCalls).toEqual([]);
   });
 });

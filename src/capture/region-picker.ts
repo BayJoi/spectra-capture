@@ -277,10 +277,10 @@ export function regionOverlayExpression(style: PickStyle): string {
     if (!active) return;
     // Arrows nudge the corner being dragged one pixel (Shift ten), so an edge can be exact.
     const step = e.shiftKey ? 10 : 1;
-    if (e.key === "ArrowLeft") lastX -= step;
-    else if (e.key === "ArrowRight") lastX += step;
-    else if (e.key === "ArrowUp") lastY -= step;
-    else if (e.key === "ArrowDown") lastY += step;
+    if (e.key === "ArrowLeft") lastX = Math.max(0, lastX - step);
+    else if (e.key === "ArrowRight") lastX = Math.min(window.innerWidth, lastX + step);
+    else if (e.key === "ArrowUp") lastY = Math.max(0, lastY - step);
+    else if (e.key === "ArrowDown") lastY = Math.min(window.innerHeight, lastY + step);
     else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); finish(); return; }
     else return;
     e.preventDefault();
@@ -335,13 +335,16 @@ export function elementOverlayExpression(style: PickStyle): string {
 
   const SEMANTIC = /^(A|BUTTON|IMG|SVG|CANVAS|VIDEO|IFRAME|TABLE|ARTICLE|SECTION|FIGURE|LI|FORM)$/;
   let current = null, lastEl = null, lastX = 0, lastY = 0, raf = 0;
-  // PAD is the validated Element padding, and is clipped at the page edge so it never goes out.
+  // PAD is the validated Element padding. The box is clipped to the visible viewport, so a pick can
+  // never be larger than the viewport size its density menu was checked against.
   const rectOut = (r) => {
-    const dx = Math.max(0, PAD - r.left);
-    const dy = Math.max(0, PAD - r.top);
+    const x = Math.max(0, r.left - PAD);
+    const y = Math.max(0, r.top - PAD);
+    const right = Math.min(window.innerWidth, r.right + PAD);
+    const bottom = Math.min(window.innerHeight, r.bottom + PAD);
     return {
-      x: Math.max(0, r.left - PAD), y: Math.max(0, r.top - PAD),
-      width: r.width + PAD * 2 - dx, height: r.height + PAD * 2 - dy,
+      x, y,
+      width: Math.max(1, right - x), height: Math.max(1, bottom - y),
     };
   };
   const applyMark = (r) => {

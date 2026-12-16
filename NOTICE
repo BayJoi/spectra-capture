@@ -14,16 +14,26 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 This project was previously distributed under the MIT License. Version 0.6.0
-relicenses the original work under Apache 2.0. All third-party components keep
-their own licences, listed in licenses/THIRD_PARTY_LICENSES.txt. The full text of each
-applicable third-party licence is included in the directories where those
-components are distributed.
+relicenses the original work under Apache 2.0. The project source is Apache 2.0,
+but the combined extension is not Apache-only: bundled components keep their own
+licences (OFL 1.1, Apache 2.0, MIT and IJG/Modified BSD), listed in
+licenses/THIRD_PARTY_LICENSES.txt. The full text of each applicable third-party
+licence is included in the directories where those components are distributed.
 
 Attribution
 
 - Inter 4.001 variable font (Latin subset), The Inter Project Authors.
   SIL Open Font License 1.1. Full text: licenses/INTER_OFL-1.1.txt.
   The font file is included in every built extension under fonts/.
+
+- Squoosh codecs (local WebAssembly build): MozJPEG and OxiPNG via the jSquash packages
+  @jsquash/jpeg 1.6.0 and @jsquash/oxipng 2.3.0, derived from GoogleChromeLabs/squoosh.
+  jSquash wrappers: Apache-2.0. MozJPEG codec: IJG / Modified BSD style licence.
+  OxiPNG codec: MIT. Full texts and readmes: licenses/squoosh/ and in each build under
+  licenses/squoosh/.   The bundled wrapper scripts were modified only to replace a
+  localhost URL string with about:blank; no codec logic was changed.
+  This software is based in part on the work of the Independent JPEG Group.
+  The IJG licence text is included at licenses/squoosh/README.ijg.
 
 - The Spectra mark and mascot SVGs are original artwork created for this project.
 

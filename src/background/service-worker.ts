@@ -1,12 +1,13 @@
 import { en } from "../i18n/en";
 import { chromeTransport, watchTabNavigation } from "../capture/chrome-transport";
 import { DEFAULT_TIMEOUTS, type CaptureEnv } from "../capture/capture-controller";
-import { saveImage } from "../capture/download";
+import { saveImage, saveStreamedImage } from "../capture/download";
 import { clearPickerArtifacts } from "../capture/effects";
 import { clearStaleHoverMarks } from "../capture/hover-state";
 import { PROTOCOL_VERSION, type CommandSender } from "../capture/debugger-session";
 import { createLogger } from "../shared/log";
-import { capsForDevice, deviceMemory } from "../shared/caps";
+import { capsForDevice, capsForFormat, deviceMemory } from "../shared/caps";
+import { detectCaps } from "../shared/hardware";
 import { createSessionLogSink, readJob, writeJob } from "../shared/job-store";
 import { chromeKv } from "../shared/kv";
 import { rememberPageHeight } from "../shared/page-height";
@@ -19,6 +20,8 @@ import { createBackground } from "./background-core";
 const session = chromeKv((chrome.storage.session ?? chrome.storage.local) as chrome.storage.StorageArea);
 const local = chromeKv(chrome.storage.local);
 const log = createLogger(createSessionLogSink(session));
+// One detection per worker start. The fallback keeps captures working if an API is blocked.
+const capsReady = detectCaps().catch(() => capsForDevice(deviceMemory()));
 
 const env: CaptureEnv = {
   transport: chromeTransport,
@@ -29,6 +32,7 @@ const env: CaptureEnv = {
   watchNavigation: watchTabNavigation,
   setZoom: (tabId, factor) => chrome.tabs.setZoom(tabId, factor),
   saveImage,
+  saveStreamedImage,
   rememberPageHeight: (tabId, width, height, url) => {
     void rememberPageHeight(session, tabId, width, height, url).catch(() => undefined);
   },
@@ -37,9 +41,9 @@ const env: CaptureEnv = {
   log,
   now: () => new Date(),
   timeouts: DEFAULT_TIMEOUTS,
-  // The side cap is replaced by the GPU's own answer once the debugger is attached; this RAM
-  // budget is what limits the stitched picture.
-  caps: capsForDevice(deviceMemory()),
+  // The side cap is replaced by the page's GPU answer once the debugger is attached; this RAM
+  // and tile budget is what limits the stitched picture.
+  caps: capsReady,
 };
 
 const controller = createBackground({
@@ -96,7 +100,7 @@ async function runCommand(command: string): Promise<void> {
   // popup is not open. One system notification carries the time-and-memory warning.
   const estimateHeight = options.mode === "fullpage" ? LIMITS.fullPageEstimateHeight : options.height;
   // The same budget the capture will use, so the warning and the real gate agree.
-  const assessment = assessOutput(options.width, estimateHeight, options.dpr, capsForDevice(deviceMemory()));
+  const assessment = assessOutput(options.width, estimateHeight, options.dpr, capsForFormat(await capsReady, options.format, options.extreme));
   if (assessment.verdict === "confirm") await notifyLargeStart(assessment.pixels);
   // A shortcut has no popup, so the browser's modal Save As dialog would open out of nowhere and
   // hold the whole capture, its debugger session and its offscreen helper until it was answered;

@@ -35,4 +35,11 @@ describe("injected picker expressions", () => {
     expect(expr).not.toContain("scale(1.03)");
     expect(expr).toContain('if (e.button !== 0) return');
   });
+
+  test("both pickers keep the selection inside the viewport", () => {
+    expect(ELEMENT_OVERLAY_EXPRESSION).toContain("Math.min(window.innerWidth, r.right + PAD)");
+    expect(ELEMENT_OVERLAY_EXPRESSION).toContain("Math.min(window.innerHeight, r.bottom + PAD)");
+    expect(REGION_OVERLAY_EXPRESSION).toContain("Math.min(window.innerWidth, lastX + step)");
+    expect(REGION_OVERLAY_EXPRESSION).toContain("Math.min(window.innerHeight, lastY + step)");
+  });
 });

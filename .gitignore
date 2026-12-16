@@ -11,5 +11,4 @@ playwright-report/
 test-results/
 *.zip
 RELEASE-ZIP-GUIDE.txt
-CHANGELOG.md
 bun.lock

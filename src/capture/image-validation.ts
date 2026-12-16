@@ -62,6 +62,16 @@ export function readImageInfo(bytes: Uint8Array): ImageInfo | null {
  * Reads header info from base64. It decodes a 512 KB prefix first, which covers PNG and most JPEG
  * headers, and decodes the whole payload only when the prefix is not enough.
  */
+/** Reads only the header of a blob, so large images are checked before they are decoded. */
+export async function readImageInfoFromBlob(blob: Blob): Promise<ImageInfo | null> {
+  try {
+    const head = new Uint8Array(await blob.slice(0, 65_536).arrayBuffer());
+    return readImageInfo(head);
+  } catch {
+    return null;
+  }
+}
+
 export function readImageInfoFromBase64(data: string): ImageInfo | null {
   if (!looksLikeBase64(data)) return null;
   try {

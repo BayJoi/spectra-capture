@@ -196,4 +196,5 @@ export const baseOptions = {
   saveAs: false,
   copyToClipboard: false,
   annotate: false,
+  largeEditor: false,
 } as const;

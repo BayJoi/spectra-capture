@@ -64,8 +64,8 @@ function options(over: Partial<CaptureOptions>): CaptureOptions {
     overlayMotion: true, pickTimeout: false,
     width: 1440, height: 900, dpr: 1, mode: "viewport", format: "png",
     quality: 92, warmUp: false, confirmLarge: false,
-    delay: 0, hideFixed: false, saveAs: false,
-    copyToClipboard: false, annotate: false,
+    delay: 0, hideFixed: false, saveAs: false, squoosh: false, extreme: false,
+    copyToClipboard: false, annotate: false, largeEditor: false,
     copyOnly: false, editorFormatChoice: false, hideFixedAfterFirstScreen: false,
     padding: 0, filenameStyle: "size", filePrefix: "", folder: "", ...over,
   };

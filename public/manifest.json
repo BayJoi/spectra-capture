@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Spectra Capture",
   "short_name": "Spectra Capture",
-  "version": "0.10.0",
+  "version": "1.0.0",
   "description": "Save a picture of a web page at any size or aspect ratio. Runs on your computer.",
   "minimum_chrome_version": "116",
   "icons": {
@@ -53,9 +53,11 @@
     "storage",
     "notifications",
     "tabs",
-    "clipboardWrite"
+    "clipboardWrite",
+    "system.cpu",
+    "system.memory"
   ],
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'self'"
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   }
 }

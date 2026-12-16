@@ -18,6 +18,13 @@ const required = [
   "licenses/INTER_OFL-1.1.txt",
   "licenses/THIRD_PARTY_LICENSES.txt",
   "public/manifest.json",
+  "vendor/jsquash/mozjpeg_enc.wasm",
+  "vendor/jsquash/squoosh_oxipng_bg.wasm",
+  "licenses/squoosh/JSQUASH-JPEG-LICENSE.txt",
+  "licenses/squoosh/MOZJPEG-LICENSE.codec.md",
+  "licenses/squoosh/JSQUASH-OXIPNG-LICENSE.txt",
+  "licenses/squoosh/OXIPNG-LICENSE.codec.md",
+  "licenses/squoosh/README.ijg",
   "assets/fonts/inter-latin-variable.woff2",
   "LICENSE",
   "NOTICE",
@@ -97,6 +104,11 @@ for (const [from, to] of copies) {
 }
 await cp(join(root, "public/icons"), join(dist, "icons"), { recursive: true });
 await cp(join(root, "brand"), join(dist, "brand"), { recursive: true });
+// Locally bundled Squoosh codec WebAssembly; no network request and no npm install at runtime.
+await mkdir(join(dist, "vendor/jsquash"), { recursive: true });
+await Bun.write(join(dist, "vendor/jsquash/mozjpeg_enc.wasm"), Bun.file(join(root, "vendor/jsquash/mozjpeg_enc.wasm")));
+await Bun.write(join(dist, "vendor/jsquash/squoosh_oxipng_bg.wasm"), Bun.file(join(root, "vendor/jsquash/squoosh_oxipng_bg.wasm")));
+await cp(join(root, "licenses/squoosh"), join(dist, "licenses/squoosh"), { recursive: true });
 await cp(join(root, "docs/screenshots"), join(dist, "screenshots"), { recursive: true });
 
 // One bundled typeface: Inter 4.001, variable weight 100-900. No other font is shipped.

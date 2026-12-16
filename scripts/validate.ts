@@ -8,7 +8,7 @@ import { existsSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { extname, join } from "node:path";
 
-const PERMISSIONS = new Set(["activeTab", "debugger", "downloads", "fontSettings", "offscreen", "storage", "notifications", "tabs", "clipboardWrite"]);
+const PERMISSIONS = new Set(["activeTab", "debugger", "downloads", "fontSettings", "offscreen", "storage", "notifications", "tabs", "clipboardWrite", "system.cpu", "system.memory"]);
 
 const FORBIDDEN_MANIFEST_KEYS = [
   "host_permissions",
@@ -50,7 +50,10 @@ export async function validateDist(dist: string): Promise<string[]> {
   if (manifest.permissions?.includes("scripting")) problems.push("the Chromium MV3 build does not need scripting");
 
   const csp: string = manifest.content_security_policy?.extension_pages ?? "";
-  if (/unsafe-|https?:/i.test(csp)) problems.push("content security policy allows unsafe or remote sources");
+  // 'wasm-unsafe-eval' permits compiling the bundled Squoosh WebAssembly codecs without allowing
+  // JavaScript eval or inline scripts. Every other unsafe- or remote source is still refused.
+  const cspWithoutWasm = csp.replace(/'wasm-unsafe-eval'/g, "");
+  if (/unsafe-|https?:/i.test(cspWithoutWasm)) problems.push("content security policy allows unsafe or remote sources");
 
   const referenced = [
     manifest.background?.service_worker,

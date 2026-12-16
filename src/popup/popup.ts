@@ -7,12 +7,13 @@ import { createLogger, makeEntry, type Logger } from "../shared/log";
 import type { StartRequest, StartResponse, TargetTab } from "../shared/messages";
 import { classifyUrl, unsupportedErrorCode } from "../shared/urls";
 import { DPR_LADDER, isDelay, isDpr, isFilenameStyle, type CaptureMode, type Dpr, type Delay, type JobState, type LogEntry, type Prefs, type SizePreset } from "../shared/types";
-import { capsForDevice, deviceMemory, type Caps } from "../shared/caps";
+import { capsForDevice, capsForFormat, deviceMemory, needsStreamingPng, type Caps } from "../shared/caps";
+import { detectMemoryGb } from "../shared/hardware";
 import { DEFAULT_PREFS, PREFS_KEY, loadPrefs, resetPrefs, savePrefs } from "../settings/settings-store";
 import { ALL_PRESETS, DEVICE_PRESETS, RESOLUTION_PRESETS, addSavedSize, monitorPreset, removeSavedSize } from "../settings/presets";
 import { FREE, RATIOS, heightFor, isRatioId, ratioOfSize, widthFor } from "../validation/ratios";
 import { buildFilename } from "../validation/filename";
-import { allowedDprs, assessOutput, densityChoices, densityHeight, highestDpr, limitReason, LIMITS, toMegapixels, validateCaptureOptions, validateRequest, type FieldKey } from "../validation/dimensions";
+import { assessOutput, densityHeight, densityMenu, limitReason, LIMITS, toMegapixels, validateCaptureOptions, validateRequest, type FieldKey } from "../validation/dimensions";
 import { ConsolePanel } from "./console-panel";
 import { createBackdrop, type Backdrop } from "./backdrop";
 import { Dropdown } from "./dropdown";
@@ -41,6 +42,9 @@ const formatSelect = el<HTMLSelectElement>("format");
 const qualityInput = el<HTMLInputElement>("quality");
 const warmUpBox = el<HTMLInputElement>("warm-up");
 const motionBox = el<HTMLInputElement>("motion");
+const squooshBox = el<HTMLInputElement>("squoosh");
+const extremeBox = el<HTMLInputElement>("extreme");
+const largeEditorBox = el<HTMLInputElement>("allow-large-editor");
 const delaySelect = el<HTMLSelectElement>("delay");
 const hideFixedBox = el<HTMLInputElement>("hide-fixed");
 const saveAsBox = el<HTMLInputElement>("save-as");
@@ -98,8 +102,8 @@ const fieldNodes: Record<FieldKey, HTMLInputElement | HTMLSelectElement | null> 
 };
 
 let prefs: Prefs = DEFAULT_PREFS;
-/** What this machine can capture. Read once: the RAM estimate does not change while the popup is open. */
-const caps: Caps = capsForDevice(deviceMemory());
+/** What this machine can capture. Replaced once by the detected profile during init. */
+let caps: Caps = capsForDevice(deviceMemory());
 /** The dynamic "Monitor" preset, built once from window.screen when the popup opens. */
 let monitorEntry: SizePreset | null = null;
 /** The density the user actually chose. Kept separate from the displayed value, which may be
@@ -193,12 +197,15 @@ function readForm(): Record<string, unknown> {
     format: formatSelect.value,
     quality: formatSelect.value === "jpeg" ? qualityInput.value : DEFAULT_PREFS.quality,
     warmUp: warmUpBox.checked,
+    squoosh: squooshBox.checked,
+    extreme: extremeBox.checked,
     confirmLarge: awaitingConfirm,
     delay: currentDelay(),
     hideFixed: hideFixedBox.checked,
     saveAs: saveAsBox.checked,
     copyToClipboard: copyBox.checked,
     annotate: annotateBox.checked,
+    largeEditor: largeEditorBox.checked,
     // Picker motion is part of the main Motion switch (and reduced motion).
     overlayMotion: motionBox.checked && !reducedMotion(),
     pickTimeout: pickTimeoutBox.checked,
@@ -225,12 +232,15 @@ function snapshotPrefs(): Prefs {
     format: formatSelect.value === "jpeg" ? "jpeg" : "png",
     quality: toInt(qualityInput.value) ?? prefs.quality,
     warmUp: warmUpBox.checked,
+    squoosh: squooshBox.checked,
+    extreme: extremeBox.checked,
     motion: motionBox.checked,
     delay: currentDelay(),
     hideFixed: hideFixedBox.checked,
     saveAs: saveAsBox.checked,
     copyToClipboard: copyBox.checked,
     annotate: annotateBox.checked,
+    largeEditor: largeEditorBox.checked,
     notifications: notificationsBox.checked,
     pickTimeout: pickTimeoutBox.checked,
     copyOnly: copyBox.checked && copyOnlyBox.checked,
@@ -370,20 +380,45 @@ function onSwap(): void {
   commit();
 }
 
+function currentFormat(): "png" | "jpeg" {
+  return formatSelect.value === "jpeg" ? "jpeg" : "png";
+}
+
+/** Limits for the current format: Max PNG ignores the RAM budget and the canvas area cap. */
+function activeCaps(): Caps {
+  return capsForFormat(caps, currentFormat(), extremeBox.checked);
+}
+
 function renderDensity(): void {
   const w = toInt(widthInput.value);
   const h = toInt(heightInput.value) ?? 0;
   const mode = currentMode();
-  // The list follows the size: the ladder plus a computed top row such as "Max 13.5×".
-  const choices = w === null ? [...DPR_LADDER] : densityChoices(w, h, mode, caps, pageHeight);
-  const signature = choices.join(",");
+  const active = activeCaps();
+  // The list follows the size: the ladder plus a computed top row such as "13.5× · Max".
+  // Area and Element have no picked size yet, so their list uses the viewport as the upper bound.
+  const menu = w === null ? null : densityMenu(w, h, mode, active, pageHeight);
+  const choices = menu ? menu.choices : [...DPR_LADDER];
+  const allowedList = menu ? menu.allowed : choices;
+  const allowed = new Set<number>(allowedList);
+  const highest = menu && allowedList.length > 0 ? allowedList[allowedList.length - 1]! : 1;
+  const markMax = menu !== null && allowedList.length > 0;
+  // Rebuild labels when either the ladder or its Max mark changes; a size with no fit has no Max.
+  const signature = `${choices.join(",")}|${markMax ? highest : ""}`;
   if (dprSelect.dataset.choices !== signature) {
     dprSelect.dataset.choices = signature;
-    dprSelect.replaceChildren(...choices.map((dpr) => option(String(dpr), `${dpr}×`)));
+    dprSelect.replaceChildren(...choices.map((dpr) =>
+      option(String(dpr), markMax && dpr === highest ? `${dpr}× · Max` : `${dpr}×`)));
   }
-  const allowed = new Set<number>(w === null ? choices : allowedDprs(w, h, mode, caps, pageHeight));
-  for (const node of dprSelect.options) node.disabled = !allowed.has(Number(node.value));
-  const highest = w === null ? Math.max(...choices) : highestDpr(w, h, mode, caps, pageHeight);
+  const checkHeight = w === null ? 0 : densityHeight(h, mode, pageHeight);
+  const pngCanLift = currentFormat() === "png" && !extremeBox.checked;
+  for (const node of dprSelect.options) {
+    const dpr = Number(node.value);
+    node.disabled = !allowed.has(dpr);
+    const block = node.disabled && w !== null ? assessOutput(w, checkHeight, dpr, active) : null;
+    node.title = block && block.verdict === "reject"
+      ? `${block.message}${pngCanLift ? ` ${en.ui.maxPngHint}` : ""}`
+      : "";
+  }
   // Show the user's chosen density whenever this size/mode allows it. If it does not, show the
   // highest valid one — but never overwrite `desiredDpr`, so switching back restores their choice.
   const shown = allowed.size === 0 ? 1 : allowed.has(desiredDpr) ? desiredDpr : highest;
@@ -393,19 +428,24 @@ function renderDensity(): void {
     dprHint.textContent = "";
     return;
   }
-  const cause = limitReason(w, densityHeight(h, mode, pageHeight), caps);
-  const causeText = cause === "canvas"
-    ? en.ui.limitCanvas
-    : en.ui.limitMemory(String(toMegapixels(caps.maxPixels)));
+  const cause = limitReason(w, checkHeight, active);
+  const causeText = cause === "side"
+    ? en.ui.limitSide
+    : cause === "area"
+      ? en.ui.limitArea
+      : en.ui.limitMemory(String(toMegapixels(active.maxPixels)));
+  const lift = pngCanLift && cause !== "side" ? ` · ${en.ui.maxPngHint}` : "";
   if (allowed.size === 0) {
     // Not one option fits, so every density is greyed out. Say why instead of naming a highest one.
-    dprHint.textContent = en.ui.densityNone(causeText);
+    dprHint.textContent = `${en.ui.densityNone(causeText)}${lift}`;
     return;
   }
   // Say when the shown value is not the one the user chose: the menu adjusted it to fit.
-  dprHint.textContent = shown !== desiredDpr
-    ? en.ui.densityAdjusted(String(desiredDpr), String(shown), causeText)
-    : en.ui.maxDensity(String(highest), causeText);
+  dprHint.textContent = `${
+    shown !== desiredDpr
+      ? en.ui.densityAdjusted(String(desiredDpr), String(shown), causeText)
+      : en.ui.maxDensity(String(highest), causeText)
+  }${lift}`;
 }
 
 /** Draws the shape of the current size inside the viewfinder. */
@@ -447,8 +487,9 @@ function renderSizeInfo(): void {
     );
     return;
   }
+  const active = activeCaps();
   if (o.mode === "fullpage") {
-    const estimate = assessOutput(o.width, densityHeight(o.height, "fullpage", pageHeight), o.dpr, caps);
+    const estimate = assessOutput(o.width, densityHeight(o.height, "fullpage", pageHeight), o.dpr, active);
     cancelCountUp(estMp);
     estPx.textContent = en.ui.estimateFull(Math.round(o.width * o.dpr));
     estMp.textContent = "";
@@ -462,7 +503,7 @@ function renderSizeInfo(): void {
     return;
   }
   fullPageHint.hidden = true;
-  const a = assessOutput(o.width, o.height, o.dpr, caps);
+  const a = assessOutput(o.width, o.height, o.dpr, active);
   estPx.textContent = en.ui.estimateSize(a.outW, a.outH);
   receiptValue.textContent = en.ui.receipt(a.outW, a.outH, format, dpr);
   const mp = toMegapixels(a.pixels);
@@ -484,18 +525,24 @@ function renderCaptureWarning(): void {
   }
   const o = checked.value;
   const estimateHeight = densityHeight(o.height, o.mode, pageHeight);
-  const assessment = assessOutput(o.width, estimateHeight, o.dpr, caps);
+  const assessment = assessOutput(o.width, estimateHeight, o.dpr, activeCaps());
   if (assessment.verdict !== "confirm") {
     captureWarning.hidden = true;
     return;
   }
+  // Streaming PNG is slower than the canvas path and does not need the big memory the old warning
+  // names, so it gets its own wording. The rates are deliberately conservative estimates.
+  const streaming = o.format === "png" && needsStreamingPng(assessment.outW, assessment.outH, caps);
+  const rate = streaming ? 5_000_000 : 10_000_000;
   // Measured on a fast desktop (development/tests/e2e/measure-capture.e2e.ts): about 55 MP/s for a
   // plain page, 10–14 MP/s for a photo-heavy page and about 5 MP/s for random noise, because PNG
   // rewriting, not the screenshot, is the slow part and it grows with the picture's detail. The
   // line gives the 10 MP/s time and twice that as the bound for a detailed page.
-  const seconds = Math.max(3, Math.ceil(assessment.pixels / 10_000_000));
-  const longest = seconds * 2;
-  captureWarningText.textContent = en.ui.largeWarning(String(toMegapixels(assessment.pixels)), String(seconds), String(longest));
+  const seconds = Math.max(3, Math.ceil(assessment.pixels / rate));
+  const longest = streaming ? seconds * 3 : seconds * 2;
+  captureWarningText.textContent = streaming
+    ? en.ui.streamWarning(String(toMegapixels(assessment.pixels)), String(seconds), String(longest))
+    : en.ui.largeWarning(String(toMegapixels(assessment.pixels)), String(seconds), String(longest));
   captureWarning.hidden = false;
 }
 
@@ -516,7 +563,7 @@ function renderAll(): void {
 function commit(): void {
   if (job?.status === "needs-confirm") confirmDismissed = true;
   awaitingConfirm = false;
-  const checked = validateRequest(readForm(), caps, pageHeight);
+  const checked = validateRequest(readForm(), activeCaps(), pageHeight);
   if (checked.ok) {
     markInvalid([]);
   } else {
@@ -541,6 +588,9 @@ function applyPrefs(p: Prefs): void {
   formatSelect.value = p.format;
   qualityInput.value = String(p.quality);
   warmUpBox.checked = p.warmUp;
+  squooshBox.checked = p.squoosh;
+  extremeBox.checked = p.extreme;
+  largeEditorBox.checked = p.largeEditor;
   motionBox.checked = p.motion;
   delaySelect.value = String(isDelay(p.delay) ? p.delay : 0);
   hideFixedBox.checked = p.hideFixed;
@@ -579,6 +629,9 @@ function syncSubOptions(): void {
   copyOnlyBox.disabled = !copyBox.checked;
   editorFormatBox.disabled = !copyBox.checked;
   folderInput.disabled = !folderOnBox.checked;
+  // Max PNG is a PNG-only option; switching to JPEG leaves the stored choice alone but inactive.
+  extremeBox.disabled = currentFormat() !== "png";
+  qualityInput.disabled = currentFormat() !== "jpeg";
 }
 
 function renderNameStyleSelect(): void {
@@ -717,7 +770,7 @@ function onMotionChange(): void {
 }
 
 async function onSaveSize(): Promise<void> {
-  const checked = validateRequest(readForm(), caps, pageHeight);
+  const checked = validateRequest(readForm(), activeCaps(), pageHeight);
   if (!checked.ok) {
     markInvalid(checked.fields, checked.message);
     log.warn(checked.message);
@@ -874,7 +927,7 @@ function showZoomWarning(target?: TargetTab): void {
 async function onCapture(): Promise<void> {
   const confirmLarge = awaitingConfirm;
   confirmDismissed = false;
-  const checked = validateRequest({ ...readForm(), confirmLarge }, caps, pageHeight);
+  const checked = validateRequest({ ...readForm(), confirmLarge }, activeCaps(), pageHeight);
   if (!checked.ok) {
     markInvalid(checked.fields, checked.message);
     log.warn(checked.message);
@@ -1034,9 +1087,9 @@ function wire(): void {
     if (isDpr(value)) desiredDpr = value;
   });
   for (const node of [
-    dprSelect, formatSelect, warmUpBox, delaySelect, paddingSelect,
+    dprSelect, formatSelect, warmUpBox, squooshBox, extremeBox, delaySelect, paddingSelect,
     hideFixedBox, hideFixedAfterBox, saveAsBox, copyBox, copyOnlyBox, editorFormatBox,
-    annotateBox, notificationsBox, pickTimeoutBox, nameStyleSelect, folderOnBox,
+    annotateBox, largeEditorBox, notificationsBox, pickTimeoutBox, nameStyleSelect, folderOnBox,
   ]) node.addEventListener("change", commit);
   // Your own start is typed directly. Typing it selects "My own start" instead of the text
   // being ignored, so nobody has to discover a dropdown before the field means anything.
@@ -1126,6 +1179,10 @@ async function init(): Promise<void> {
   renderRatioSelect();
   const firstRun = (await local.get(PREFS_KEY))[PREFS_KEY] === undefined;
   prefs = await loadPrefs(local);
+  // The density budget needs RAM only. Exact system RAM is used when available; the old
+  // navigator estimate stays as a fallback, and a failed read never blocks the popup.
+  const memoryGb = await detectMemoryGb().catch(() => null);
+  if (memoryGb !== null) caps = capsForDevice(memoryGb);
   // Read the display once on open. The result is a normal dynamic preset, so selection, syncing,
   // validation and density gating all work exactly as they do for the built-in resolutions.
   monitorEntry = monitorPreset(window.screen.width, window.screen.height);
@@ -1162,6 +1219,8 @@ async function init(): Promise<void> {
   attachRipples(document);
   scramble(title, en.app.name, 700);
   goToPage(1);
+  // Lets browser tests wait for the async prefs and hardware detection to finish.
+  document.documentElement.dataset.ready = "true";
 }
 
 // Wire listeners first so the popup stays usable even if loading stored state fails. A failed

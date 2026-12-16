@@ -4,6 +4,7 @@ import { CANVAS_MAX_PIXELS, CANVAS_MAX_SIDE, DEFAULT_CAPS, type Caps } from "../
 import type { CommandSender } from "./debugger-session";
 import { requireScreenshotData } from "./screenshot-capture";
 import { en } from "../i18n/en";
+import { SQUOOSH_MAX_PIXELS, encodeJpegWithSquoosh } from "./squoosh";
 
 /** One tile in CSS pixels, relative to the page. */
 export interface Tile {
@@ -24,7 +25,7 @@ export function tilePlan(cssWidth: number, cssHeight: number, dpr: number, caps:
 }
 
 /** The CSS width and height of one tile at this density. */
-function tileLimits(cssWidth: number, dpr: number, caps: Caps): { tileW: number; tileH: number } {
+export function tileLimits(cssWidth: number, dpr: number, caps: Caps): { tileW: number; tileH: number } {
   const maxSide = Math.max(2048, caps.maxSide);
   // A tile is never wider than the side cap allows; a page wider than that needs columns.
   const tileW = Math.max(1, Math.min(cssWidth, Math.floor(maxSide / dpr)));
@@ -46,7 +47,7 @@ function gridTiles(cssWidth: number, top: number, cssHeight: number, tileW: numb
 }
 
 /** Captures one bounded tile of the page. */
-async function captureTile(
+export async function captureTile(
   cdp: CommandSender,
   x: number,
   y: number,
@@ -75,6 +76,8 @@ export interface TiledOptions {
   /** The capture format; stitching happens before the final encode. */
   format?: "png" | "jpeg";
   quality?: number;
+  /** Encode JPEG from raw pixels with MozJPEG (Squoosh) when the picture is not too large. */
+  squoosh?: boolean;
   /** Per-tile progress, so the popup can say "tile 3 of 9". */
   onProgress?: (done: number, total: number) => void;
   caps?: Caps;
@@ -158,12 +161,22 @@ export async function captureTiledRect(
     if (isBlank(ctx, outW, outH)) throw new CaptureError("IMAGE_INVALID", "The browser returned an empty image.");
 
     const jpeg = options.format === "jpeg";
-    const stitched = await canvas.convertToBlob(
-      jpeg
-        ? { type: "image/jpeg", quality: Math.min(100, Math.max(1, options.quality ?? 92)) / 100 }
-        : { type: "image/png" },
-    );
-    const bytes = new Uint8Array(await stitched.arrayBuffer());
+    const quality = Math.min(100, Math.max(1, options.quality ?? 92));
+    let bytes: Uint8Array;
+    if (jpeg && options.squoosh && outW * outH <= SQUOOSH_MAX_PIXELS) {
+      try {
+        bytes = await encodeJpegWithSquoosh(ctx.getImageData(0, 0, outW, outH), quality);
+      } catch {
+        // A codec failure must never lose the capture; fall back to the browser encoder.
+        const stitched = await canvas.convertToBlob({ type: "image/jpeg", quality: quality / 100 });
+        bytes = new Uint8Array(await stitched.arrayBuffer());
+      }
+    } else {
+      const stitched = await canvas.convertToBlob(
+        jpeg ? { type: "image/jpeg", quality: quality / 100 } : { type: "image/png" },
+      );
+      bytes = new Uint8Array(await stitched.arrayBuffer());
+    }
     if (bytes.length === 0) throw new CaptureError("IMAGE_INVALID", "The browser returned an empty image.");
     // All capture paths return RAW base64; the image validator and offscreen decoder expect that.
     return { data: bytesToBase64(bytes), tiles: plan.length };

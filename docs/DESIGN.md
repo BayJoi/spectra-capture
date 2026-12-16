@@ -168,11 +168,13 @@ Browser zoom is outside the emulation model: width, height and density are chose
 
 ### Density and tiling
 
-Density is not a fixed list. `DPR_LADDER` gives the menu its familiar steps, and `maxDprFor()` adds one computed row: the largest half-step that fits the canvas side limits and the machine's pixel budget. The budget is `min(268 435 456, max(25 M, deviceMemory × 12.5 M))`. A small laptop refuses what a desktop accepts, and the same 1366 × 768 reaches 6× on both.
+Density is not a fixed list with a ceiling. `DPR_LADDER` gives the menu its common half-step choices, and `maxDprFor()` adds one computed row: the largest half-step that fits the canvas side limits and the machine's pixel budget. That row is marked **Max** in the menu. The budget is `min(268 435 456, max(25 M, RAM in GB × 12.5 M))`. A small laptop refuses what a desktop accepts, and the same 1366 × 768 reaches 6× on both. With **Max PNG size (slow)** on for PNG, `capsForFormat()` raises only the PNG gate to `STREAM_MAX_PIXELS = 65 535² = 4 294 836 225` px; confirmation still uses the original machine budget.
 
-The menu and the worker use the same `assessOutput()`. The popup passes its own caps, so the two never disagree about a size. The size fields accept up to 16 384 px per side. `MAX_DPR` (128) is only an input safety ceiling: `maxDprFor()` computes the real maximum from the canvas and the budget, so 390 × 844 reaches 28.5×.
+The popup reads RAM once (`src/shared/hardware.ts`) for the density budget. The worker reads RAM and CPU threads once for the pixel and tile budget: RAM from `chrome.system.memory` with `navigator.deviceMemory` and 8 GB fallbacks, CPU threads from `chrome.system.cpu` with `navigator.hardwareConcurrency` and 4 fallbacks. The capture backend probes the page's GPU `MAX_TEXTURE_SIZE` through one short WebGL context. Tile size also follows RAM and CPU threads (4 MP up to 2 GB, then 12, 16 or 24 MP), so low-end machines draw lighter tiles; streaming bands are 8, 16 or 32 MP. Chromium fixes the outer canvas limits at `kMaxSkiaDim = 65535` px per side and `kMaxCanvasArea = 32768 * 8192 = 268 435 456` px; hardware changes the GPU texture cap and the practical RAM budget inside them.
 
-`limitReason()` names the limit that stopped a size. `renderDensity()` shows the highest density that fits, and `en.ui.densityAdjusted` explains the change. When no density fits, the whole list is greyed out and `en.ui.densityNone` says the size is too large at every density. A refused capture names the limit and the density that fits, not a fixed number.
+The menu and the worker use the same `assessOutput()`. The popup passes its own caps, so the two never disagree about a size. The size fields accept up to 65 535 px per side at 1×, the canvas side limit. `MAX_DPR` (128) is only an input safety ceiling: `maxDprFor()` computes the real maximum from the canvas and the budget, so 390 × 844 reaches 28.5× on the test machine.
+
+`limitReason()` names which limit stopped a size: `side` (65 535 px per side), `area` (the 268.4 MP browser canvas) or `memory` (the RAM-based budget below the canvas cap). `renderDensity()` shows the highest density that fits, and `en.ui.densityAdjusted` explains the change. A disabled density row carries the rejection reason as its `title`. When no density fits, the whole list is greyed out and `en.ui.densityNone` says the size is too large at every density. A refused capture names the limit and the density that fits, not a fixed number.
 
 #### Remembered Full-page height
 
@@ -192,13 +194,17 @@ The estimate is used before the first capture, on a width change, and on any pag
 
 #### Tiles, progress and limits
 
-A rectangle is captured by `captureTiledRect()`. `tilePlan()` splits it into columns and rows that fit both the probed `MAX_TEXTURE_SIZE` and a 24 MP tile budget. Each tile is a document clip at `scale: 1`. The tiles are drawn into one `OffscreenCanvas` at their own offsets. The probe runs once per capture through a fixed expression and falls back to 16384. A single screenshot is used only when the whole picture fits 64 MP and the side cap. Everything else is a grid, so the GPU never sets the result size.
+A rectangle is captured by `captureTiledRect()`. `tilePlan()` splits it into columns and rows that fit both the probed `MAX_TEXTURE_SIZE` and the machine's tile budget (4–24 MP by RAM and CPU threads). Each tile is a document clip at `scale: 1`. The tiles are drawn into one `OffscreenCanvas` at their own offsets. The probe runs once per capture through a fixed expression and falls back to 16384. A single screenshot is used only when the whole picture fits 64 MP and the side cap. Everything else is a grid, so the GPU never sets the result size.
 
-The canvas is checked against 32 767 px per side and 268 435 456 px before it is created. After drawing it is sampled for a blank result, and its encoded bytes are checked for zero length. Any of those becomes `IMAGE_INVALID` instead of a silent empty file.
+A PNG that passes the output gate but is above the machine's normal pixel budget or above 268 435 456 px uses `captureStreamedPng()` instead. It captures tiles band by band and feeds each band into `PngStreamEncoder`, which writes Up-filtered rows through native `CompressionStream("deflate")` as PNG IDAT chunks into an OPFS temp file. Memory is bounded by one band and one tile; the file is opened as an offscreen blob URL for `chrome.downloads` and removed afterwards. The streamed path refuses Annotate and Copy (`TOO_LARGE`, `STREAM_TOOLS`).
+
+The normal canvas is checked against 65 535 px per side and 268 435 456 px before it is created. After drawing it is sampled for a blank result, and its encoded bytes are checked for zero length. The streaming path checks the PNG IHDR dimensions against the requested output and checks tile row counts; a mismatch becomes `IMAGE_INVALID` and removes the temp file. Any failure becomes `IMAGE_INVALID` instead of a silent empty file.
+
+With **Squoosh compression** on, a JPEG up to 64 MP is encoded by MozJPEG from `getImageData()` RGBA as a progressive JPEG, and a non-streaming PNG up to 64 MP is recompressed by OxiPNG; the smaller PNG is kept and any codec failure falls back to the standard encoder. Streaming PNGs skip Squoosh.
 
 Visible mode may tile only at the top of the page. Tiles are document clips, so fixed content would move between them. It scrolls to the top, registers a cleanup step that restores the scroll position, then captures. Full page keeps its "after the first screen" behaviour by making the first row exactly one screen tall.
 
-Progress is reported per tile (`tile 3 of 18`). The capture timeout grows with the pixel count up to 240 s. The worker keeps itself alive with a 20 s `getPlatformInfo` call while a job runs.
+Progress is reported per tile (`tile 3 of 18`). The normal capture timeout grows with the pixel count up to 240 s. The streaming timeout is `max(600 s, 60 s + 30 s per megapixel)`, capped at 24 h, so a 4.29 GP PNG can run as long as it needs. The worker keeps itself alive with a 20 s `getPlatformInfo` call while a job runs.
 
 #### Hover
 

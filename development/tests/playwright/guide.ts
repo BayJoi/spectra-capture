@@ -30,6 +30,11 @@ async function main(): Promise<void> {
     );
     assert(hidden === 0, `${hidden} in-view elements are still hidden after scrolling`);
 
+    // Visit every screenshot so lazy-loaded images finish before the final check.
+    const shotCount = await page.locator('img[src^="screenshots/"]').count();
+    for (let i = 0; i < shotCount; i += 1) {
+      await page.locator('img[src^="screenshots/"]').nth(i).scrollIntoViewIfNeeded();
+    }
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
     await Bun.sleep(900);
     const images = await page.$$eval("img", (nodes) =>

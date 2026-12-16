@@ -1,13 +1,68 @@
-# Testing (version 0.10.0)
+# Testing (version 1.0.0)
 
 This file records what was run, what passed, and what was **not** run. A test is only called passing when it actually ran.
+
+## 1.0.0 — large images, streaming PNG, Squoosh and polish (2026-12-16)
+
+- **Unit suite: 295 tests in 23 files, 0 failures, 35 147 expectations** (`bun test`). New files and
+  cases cover the 16,384 px editor gate (`editor.test.ts`), prefs and capture options for
+  `largeEditor` (`settings.test.ts`), controller skip-and-save behavior and early streaming refusal
+  (`protocol-flow.test.ts`), the pure streaming band/column planner, the batched PNG encoder, and
+  the 1920 × 1080 menu limits (11× normal, 12×/16× unlocked by Max PNG for PNG only).
+- **Full e2e run: 19 commands, all exit 0.** The run covered `build:user`, all six raw-CDP suites,
+  both tile-seam density suites, and all ten Playwright suites.
+- **Playwright (real unpacked extension): 10 suites pass.** `e2e:pw` message flow reached the worker
+  (job ended `failed` with `DEBUGGER_BUSY`, 5 console entries, as expected under Playwright);
+  `e2e:pw:popup` passed its five checks (23 custom buttons, height memory, 4 GB budget, 267.4 MP
+  warning wrapping in 3 lines with CAPTURE ending at 544 of 600 px); `e2e:pw:guide` (5 steps,
+  13 framed cards, 29 screenshots loaded); `e2e:pw:picker`; `e2e:pw:hover`; `e2e:pw:annotate`;
+  `e2e:pw:copy` (countdown 8→7→6 s, untouched tab closed at 8.0 s, Save complete/interrupted/refused
+  and blocked copy reported); `e2e:pw:fixtures` (7 local pages); `e2e:large` (7000 × 5000 editor,
+  blur spread 0, eraser clean, pixelate block equal); and `e2e:large-gate` (blocked by default,
+  two-step warning when enabled, cancel closes).
+- **Raw-CDP e2e with the real extension: 245 checks, 0 failures.** Protocol 20/20, popup behaviour
+  39/39, dropdown 15/15, full capture 33/33 (12 complete downloads, 191 console entries, no error),
+  density 87/87, streaming/Squoosh 17/17, tile-seam density 20/20, and the software-GPU 8192 px cap
+  run 14/14 (6× saved 8196 × 4608 from 4 tiles, 15.5× saved 21,173 × 11,904, no repeated or lost
+  row). Density saved the exact sizes for the 16K, 32K, 65K and 1200 × 36,000 cases, plus the
+  390 × 844 maximum (11,115 × 24,054 in 4.8 s). The popup test checks that the hint names the
+  browser canvas area rather than the machine, each blocked row has its reason, Max PNG unlocks
+  16× for PNG, and JPEG quality is disabled for PNG. Streaming saved a 32,767 × 8,193 PNG
+  (268.46 MP, 1,085,739 bytes, exact header, 18 tiles); Squoosh OxiPNG reduced a 26,233-byte PNG to
+  9,756 bytes and MozJPEG made a 23,957-byte JPEG an 18,155-byte progressive file.
+- **Screenshots:** `bun run screenshots:pw` regenerated all documentation images and added
+  `squoosh-options.png`, `large-editor-toggle.png`, `annotate-large-blocked.png`,
+  `annotate-large-warning-1.png`, `annotate-large-warning-2.png`, `annotate-footer.png`,
+  `guide-limits.png` and `guide-editor.png`. The options crop now includes all four Output options.
+- **Build and validation:** `bun run typecheck` and `bun run build:user` pass (6 bundles, validation
+  clean, including the new IJG licence preflight). `build:user` also passed again at the start of
+  the full e2e run.
+
+### Feature-to-test map
+
+| Feature | Automated coverage |
+| --- | --- |
+| Capture modes (Visible, Full page, Area, Element) | `protocol-flow.test.ts`, `full-capture.e2e.ts`, `fixtures.ts`, `picker-cleanup.ts` |
+| Size fields, presets, density ladder, limits | `dimensions.test.ts`, `presets.test.ts`, `ratios.test.ts`, `popup.ts`, `popup-behaviour.e2e.ts`, `density.e2e.ts` |
+| Tiled capture, GPU cap retry, low-RAM tile budgets | `tiled-capture.test.ts`, `cap-retry.test.ts`, `caps.test.ts`, `streaming-png.test.ts` (planner) |
+| Streaming PNG and Max PNG gate | `streaming-png.test.ts`, `editor.test.ts` (planner), `protocol-flow.test.ts` (early refusal), `streaming-squoosh.e2e.ts` |
+| Squoosh PNG/JPEG fallback and caps | `streaming-squoosh.e2e.ts`, `compatibility.test.ts` (assets/CSP), `compatibility.test.ts` (licence files) |
+| Large editor gate and two-step warning | `editor.test.ts`, `settings.test.ts`, `protocol-flow.test.ts`, `large-editor-gate.ts` |
+| Annotation editor tools, layers, save, handoff | `preview-scale.test.ts`, `ui-rules.test.ts`, `annotate.ts`, `large-editor.ts` |
+| Copy page, editor format choice, clipboard keep-open | `auto-close.test.ts`, `copy.ts`, `annotate.ts` |
+| Naming, folders, downloads, countdown | `filename.test.ts`, `copy.ts`, `annotate.ts` |
+| Settings, storage, shortcuts, notifications | `settings.test.ts`, `notify.test.ts`, `job-store.test.ts`, `popup-behaviour.e2e.ts`, `run.ts` |
+| Console folding, errors, cleanup and recovery | `errors.test.ts`, `cleanup.test.ts`, `job-store.test.ts`, `protocol-flow.test.ts`, `run.ts` |
+| Picker overlays, hover freeze, motion and cleanup | `region-picker.test.ts`, `picker-cleanup.ts`, `hover-freeze.ts`, `popup.ts` |
+| Guide page, screenshots and accessibility rules | `guide.ts`, `ui-rules.test.ts`, `compatibility.test.ts` |
+| Version, manifest, CSP, local-only, licensing | `compatibility.test.ts`, `scripts/validate.ts`, `build:user` |
 
 ## 0.10.0 — the limit is the machine, not a fixed number
 
 - **Unit suite: 271 tests, 23 925 expectations, 20 files, all passing** (`bun test`). New cases cover
   the 16K size fields (16 384 accepted, 16 385 refused), a computed maximum past 16× (28.5× at
-  390 × 844, 81.5× at 200 × 200), `limitReason()` choosing the canvas or the memory budget, and a
-  refusal message that names the density that fits.
+  390 × 844, 81.5× at 200 × 200), `limitReason()` choosing the limit (now `side`, `area` or `memory`),
+  and a refusal message that names the density that fits.
 - **Two extreme sizes measured with the real extension** (`bun run e2e:density`, cases `small` and
   `16k`): 390 × 844 at 28.5× saved **11 115 × 24 054** (267 MP) from 12 tiles in 5.0 s, and
   16 384 × 200 at 1× saved **16 384 × 200** in 0.7 s. Both matched their headers exactly and logged
@@ -76,8 +131,8 @@ This file records what was run, what passed, and what was **not** run. A test is
   canvas-to-canvas result, and a style commit now always repaints the whole frame instead of only a
   region, so a committed picture matches any later full repaint.
 - **High densities in all four modes.** The same test selects Area and Element at 390 × 844 and
-  reads the menu: both offered **28.5×** and both hinted "Highest here: 28.5× · this machine allows
-  about 268.4 MP". The unit test checks that their list equals the Viewport list at that size, and
+  reads the menu: both offered **28.5×**. The old hint named the machine; 1.0.0 now names the
+  browser canvas area instead. The unit test checks that their list equals the Viewport list at that size, and
   that a pick larger than the viewport (6144 × 3456) is still gated after the pick.
 - **A forced 8192 px cap, on a GPU this computer does not have** (`bun run e2e:cap`, which starts
   Chromium with SwiftShader): the GL probe answered **8192** exactly, so the tiling below is driven

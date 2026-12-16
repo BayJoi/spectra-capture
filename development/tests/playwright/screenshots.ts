@@ -1,9 +1,23 @@
 import { cp, rm } from "node:fs/promises";
+import type { Page } from "playwright";
 import { join } from "node:path";
 import { launchExtension, seedPendingImage } from "./helpers";
 import { ELEMENT_OVERLAY_EXPRESSION, REGION_OVERLAY_EXPRESSION } from "../../../src/capture/region-picker";
 
 /** Regenerates every documentation screenshot from the real built extension. */
+/** A 20,000 × 200 PNG header is enough for the editor's large-image gate. */
+function largeHeaderBase64(): string {
+  const bytes = Buffer.alloc(48);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  bytes.writeUInt32BE(13, 8);
+  bytes.write("IHDR", 12, "ascii");
+  bytes.writeUInt32BE(20_000, 16);
+  bytes.writeUInt32BE(200, 20);
+  bytes[24] = 8;
+  bytes[25] = 6;
+  return bytes.toString("base64");
+}
+
 async function main(): Promise<void> {
   const out = join(import.meta.dir, "..", "..", "..", "docs", "screenshots");
   // Tiny control crops need a high device pixel ratio or they look soft when the guide scales
@@ -55,7 +69,10 @@ async function main(): Promise<void> {
     await Bun.sleep(650);
     await frame.screenshot({ path: join(out, "popup-output.png"), scale: "css" });
     await detail(".row-3", "output-controls.png");
-    await detail(".check-row", "options-checkboxes.png");
+    await popup.locator(".group:has(#squoosh)").scrollIntoViewIfNeeded();
+    await Bun.sleep(200);
+    await detail(".group:has(#squoosh)", "options-checkboxes.png", 14, 10, 8);
+    await detail(".check-row:has(#squoosh)", "squoosh-options.png", 14, 4, 6);
     await detail(".receipt", "receipt.png");
 
     // Full page has no height to type, so it is the only mode with a measured height to name. The
@@ -87,6 +104,7 @@ async function main(): Promise<void> {
     await detail(".tool-list", "settings-list.png", 14, 10, 10);
     // The checkbox is 14 px; the row carries its name and hint, which is what the guide shows.
     await detail(".tool-row:has(#annotate)", "annotate-toggle.png", 14, 4, 8);
+    await detail(".tool-row:has(#allow-large-editor)", "large-editor-toggle.png", 14, 4, 8);
     await tallBody.evaluate((node) => (node as Element).remove());
     await popup.setViewportSize({ width: 1280, height: 720 });
     await Bun.sleep(150);
@@ -159,7 +177,36 @@ async function main(): Promise<void> {
     await editor.mouse.click(eb.x + 620, eb.y + 380);
     await Bun.sleep(80);
     await editor.screenshot({ path: join(out, "annotate-tools.png"), scale: "css" });
+    await editor.locator(".footbar").screenshot({ path: join(out, "annotate-footer.png"), scale: "css" });
     await editor.close();
+
+    // Large-image gate: blocked by default, then the two-step warning when the setting is on.
+    const largeHeader = largeHeaderBase64();
+    const largePage = async (setting: boolean): Promise<Page> => {
+      await popup.evaluate(async (on) => {
+        await chrome.storage.local.set({ largeEditor: on });
+      }, setting);
+      await seedPendingImage(popup, "annotate", largeHeader, { jobId: "docs-large", filename: "large.png" });
+      const page = await popupRun.context.newPage();
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.goto(`chrome-extension://${popupRun.extensionId}/annotate.html`);
+      await page.waitForSelector("#large-gate:not([hidden])", { timeout: 10_000 });
+      await Bun.sleep(250);
+      return page;
+    };
+    const blocked = await largePage(false);
+    await blocked.screenshot({ path: join(out, "annotate-large-blocked.png"), scale: "css" });
+    await blocked.close();
+    const warn = await largePage(true);
+    await warn.screenshot({ path: join(out, "annotate-large-warning-1.png"), scale: "css" });
+    await warn.click("#large-next");
+    await Bun.sleep(200);
+    await warn.screenshot({ path: join(out, "annotate-large-warning-2.png"), scale: "css" });
+    await Promise.all([warn.waitForEvent("close").catch(() => undefined), warn.click("#large-cancel")]);
+    await warn.close().catch(() => undefined);
+    await popup.evaluate(async () => {
+      await chrome.storage.local.set({ largeEditor: false });
+    });
 
     // Sync dist now, before the guide page loads: the guide embeds screenshots by URL, so it would
     // otherwise show the previous build's popup images inside its own screenshots.
@@ -181,6 +228,18 @@ async function main(): Promise<void> {
     await guide.locator("#size p.note", { hasText: "Full page uses the height" }).scrollIntoViewIfNeeded();
     await Bun.sleep(700);
     await guide.screenshot({ path: join(out, "guide-height-rule.png") });
+    await guide.evaluate(() => {
+      const top = (document.getElementById("limits")?.getBoundingClientRect().top ?? 0) + window.scrollY;
+      window.scrollTo(0, Math.max(0, top - 90));
+    });
+    await Bun.sleep(700);
+    await guide.screenshot({ path: join(out, "guide-limits.png") });
+    await guide.evaluate(() => {
+      const top = (document.getElementById("annotate")?.getBoundingClientRect().top ?? 0) + window.scrollY;
+      window.scrollTo(0, Math.max(0, top - 90));
+    });
+    await Bun.sleep(700);
+    await guide.screenshot({ path: join(out, "guide-editor.png") });
 
     // Interactive picker shots: run the exact overlay expressions on a real page, capture the UI,
     // then cancel so they never leave anything behind.

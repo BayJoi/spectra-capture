@@ -140,7 +140,48 @@ Three parallel research passes covered region capture, CDP element inspection, a
 
 **Decision:** `optimizeForSpeed:true` is now set on every PNG screenshot, single shot and tile, so the
 1.8× encoder gain also reaches Visible, Area, Element and single-shot Full page. JPEG is left alone so
-the user's quality value is what is encoded. The stitched canvas is unchanged (one base canvas,
-24 MP tiles); moving PNG encoding to a worker thread or a WASM encoder was rejected: both add a
-dependency, and no measured gain was available to justify the risk. Base64 stays because CDP returns
+the user's quality value is what is encoded. The stitched canvas uses one base canvas and the RAM-based
+tile budget (24 MP by default, lower on small machines), and an opt-in streaming writer (section 17)
+handles PNGs past the canvas area. Moving PNG encoding to a worker thread or a WASM encoder was rejected:
+both add a dependency, and no measured gain was available to justify the risk. Base64 stays because CDP returns
 it and extension messaging is JSON-only.
+
+## 16. Canvas and screenshot limits (re-checked 2026-12-16)
+
+| Finding | Source |
+| --- | --- |
+| Chromium 159 and current main validate canvas size in `CanvasRenderingContextHost::IsValidImageSize()` with fixed constants `kMaxCanvasArea = 32768 * 8192 = 268,435,456` px and `kMaxSkiaDim = 65535` px per side. | [Chromium 159 source](https://raw.githubusercontent.com/chromium/chromium/159.0.8154.13/third_party/blink/renderer/core/html/canvas/canvas_rendering_context_host.cc), [Chromium main source](https://raw.githubusercontent.com/chromium/chromium/main/third_party/blink/renderer/core/html/canvas/canvas_rendering_context_host.cc) |
+| The 65 535 px side limit came in December 2018, when Chromium raised it from 32 767 px for WebGL conformance. Chrome 73+ reports 65 535; the old 32 767 figure is Chrome 72 and older. | [Skia issue 40031614](https://issues.skia.org/issues/40031614), [Chromium canvas size test table](https://jhildenbiddle.github.io/canvas-size) |
+| A local Chromium 159 OffscreenCanvas probe drew and exported a 65,535 × 200 PNG (header 65,535 × 200) and failed at 65,536 × 8 with `IndexSizeError`. Its WebGL `MAX_TEXTURE_SIZE` was 16,384. | Local probe, 2026-12-16, Playwright Chromium 159.0.8154.6 |
+| A single `Page.captureScreenshot` is a compositor texture, so its side cap is the GPU's `MAX_TEXTURE_SIZE` and varies with hardware and driver (8,192, 16,384 and 32,768 are common). Tiles stay below it and use document clips. | [Chromium 41347676](https://issues.chromium.org/issues/41347676), [Lighthouse PR 14499](https://github.com/GoogleChrome/lighthouse/pull/14499) |
+| CDP's full-page path without a clip has its own `kMaxDimension = 128 * 1024` guard, but that path is not used here; the extension sends explicit tile clips and stitches them. | [Chromium PageHandler](https://raw.githubusercontent.com/chromium/chromium/152.0.7977.130/content/browser/devtools/protocol/page_handler.cc) |
+| JPEG files have a 65,535 × 65,535 px format limit, and the extension saves PNG/JPEG through `OffscreenCanvas.convertToBlob()`, so Chromium's canvas limits also bound the saved file. | [MDN image types](https://developer.mozilla.org/docs/Web/Media/Guides/Formats/Image_types) |
+
+**Decision:** use Chromium's actual constants: 65 535 px per side and 268,435,456 px total. Treat the GPU `MAX_TEXTURE_SIZE` and RAM as the hardware-dependent parts: probe the GPU side for one screenshot tile, lower the tile budget on low-RAM or low-thread machines, and keep the extension's pixel budget below the fixed canvas cap. A 2D canvas at 268 MP is about 1 GiB of RGBA memory. Section 17 adds the opt-in streaming encoder for PNG past that cap; normal captures still use `OffscreenCanvas` within the canvas limits.
+
+## 17. Low-RAM capture, streaming PNG and Squoosh (researched and probed 2026-12-16)
+
+This section supersedes the last sentence of section 16: a streaming PNG writer, an opt-in Max PNG area limit and optional Squoosh codecs are now added.
+
+| Finding | Source |
+| --- | --- |
+| The GPU's `MAX_TEXTURE_SIZE` (16,384 on the test machine) limits one screenshot texture, not a stitched picture. Smaller tiles keep each compositor texture inside that cap; the result size is set by the stitch or stream canvas. | [Chromium 41347676](https://issues.chromium.org/issues/41347676), section 16 local probe |
+| Chromium's 65,535 px side limit and 268,435,456 px canvas area come from fixed constants, not RAM. On a 2 GB machine a full 268 MP RGBA canvas (about 1 GiB) is not practical; small tiles and a bounded band buffer keep memory low: 4 MP tiles, an 8 MP band, no full-size RGBA canvas in the streaming path. | Section 16 source; local caps/tile unit tests; no physical 2 GB browser run |
+| `CompressionStream("deflate")` is available in a Manifest V3 service worker in Chromium 159 and produces a zlib header (`[120, 156]`), which is exactly the stream PNG `IDAT` expects. A PNG can therefore be encoded row-band by row-band with the Up filter and no third-party library. | Local probe, Chromium 159.0.8154.6 |
+| The Origin Private File System (OPFS) works from both the service worker and the offscreen document. A streamed file can be written in appended chunks, opened as a blob URL in the offscreen document for `chrome.downloads`, revoked, and removed. | Local probe, Chromium 159.0.8154.6; [OPFS](https://developer.mozilla.org/docs/Web/API/File_System_API/Origin_private_file_system) |
+| Chromium 159 decodes PNGs wider than 65,535 px (probes: 70,000 × 2 and 200,000 × 1). The PNG format allows 31-bit dimensions, so the 65,535 px cap here is the extension's own input side limit, not a PNG format cap. | Local probe, Chromium 159.0.8154.6; [PNG spec](https://www.w3.org/TR/png-3/) |
+| Wide viewport emulation works at 65,535 and 70,000 CSS px. The extension still accepts at most 65,535 CSS px per side, matching its existing size fields and Chromium canvas side limit. | Local probe, Chromium 159.0.8154.6 |
+| Squoosh is GoogleChromeLabs' browser image compressor. Its jSquash builds provide WASM codecs: `@jsquash/jpeg` 1.6.0 (MozJPEG encoder, 246 KB wasm) and `@jsquash/oxipng` 2.3.0 (OxiPNG lossless PNG optimiser, 161 KB wasm). Both can run locally with no network. | [Squoosh](https://github.com/GoogleChromeLabs/squoosh), jSquash packages, vendored under `vendor/jsquash/` |
+| WebAssembly compilation in a Manifest V3 extension needs `'wasm-unsafe-eval'` in `content_security_policy.extension_pages`; plain JS `eval` and inline scripts stay blocked. | [Chrome extension CSP](https://developer.chrome.com/docs/extensions/reference/manifest/content-security-policy) |
+| A 32,767 × 8,193 device-pixel PNG (268,460,031 px, past the 268,435,456 px canvas cap) was captured through the real extension in the streaming path: 18 tiles, 8,230 ms total, saved 1,085,739 bytes with header 32,767 × 8,193. | Local real-extension probe, 32 GB test machine, `bun run e2e:streaming` |
+| On an 800 × 600 test page, Squoosh OxiPNG reduced a PNG from 26,233 to 9,756 bytes, and MozJPEG reduced a JPEG at quality 80 from 23,957 to 18,155 bytes and wrote a progressive (SOF2) file. Standard Chromium output was baseline (SOF0). | Local real-extension probe, `bun run e2e:streaming` |
+
+**Decisions:**
+
+- Keep Chromium's canvas constants for normal captures. Add an opt-in **Max PNG size (slow)** switch that extends only PNG, at the output gate, up to `STREAM_MAX_PIXELS = 65,535² = 4,294,836,225` px; the CSS side input limit stays 65,535 and JPEG keeps its normal RAM/canvas budget. The user still confirms at the original machine threshold.
+- Stream a PNG automatically when its output is above the normal machine pixel budget or above 268,435,456 px. The streaming writer (`src/capture/streaming-png.ts`, `src/capture/streaming-capture.ts`) captures tiles in bands, writes `IDAT` chunks through native `CompressionStream("deflate")` to OPFS, and saves through the offscreen document's `OPEN_FILE` blob URL. Memory is bounded by one band plus one tile.
+- Tile budget is 4 MP at ≤2 GB RAM, 12 MP at ≤4 GB or ≤2 threads, 16 MP at ≤8 GB or ≤4 threads, else 24 MP. Streaming bands are 8 MP for the 4 MP tile class, 16 MP for the 12 MP class, else 32 MP. On 2 GB the normal PNG budget is still 25 MP; with Max PNG on, larger PNGs stream, which is slow but practical.
+- Streaming files cannot use Annotate or Copy: the result lives in OPFS, not IndexedDB or the clipboard. The extension refuses that combination with `TOO_LARGE` and `STREAM_TOOLS` text; the file is removed.
+- Add an opt-in **Squoosh compression** switch: OxiPNG losslessly recompresses non-streaming PNGs up to 64 MP when the result is smaller; MozJPEG encodes JPEG from RGBA pixels as progressive JPEG up to 64 MP. Streaming PNG skips Squoosh. Any Squoosh failure, or a larger OxiPNG result, falls back to the standard encoder. AVIF and WebP were not added: they need more encode time/memory and the request was smaller PNG/JPEG files.
+- Vendor the jSquash JS/WASM and licences under `vendor/jsquash/` and `licenses/squoosh/`; allow only `'wasm-unsafe-eval'` in CSP and keep the validator rejecting all other unsafe or remote sources.
+- The measured 32,767 × 8,193 time (8.2 s) is from a 32 GB test machine, not a 2 GB machine. A 2 GB machine is covered by the cap, tile and band unit tests and uses the same streaming path, but no physical 2 GB browser was measured.

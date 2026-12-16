@@ -77,12 +77,27 @@ async function main(): Promise<void> {
       "log-clear", "capture", "help-link", "tab-1", "tab-2", "tab-3", "tab-4",
       "delay", "hide-fixed", "hide-fixed-after", "save-as", "copy-clipboard", "copy-only",
       "editor-format", "annotate", "notifications", "pick-timeout", "padding",
+      "squoosh", "extreme", "allow-large-editor",
       "name-style", "name-prefix", "folder-on", "folder", "name-preview",
       "shortcut-list", "shortcuts-open",
     ];
     for (const id of ids) {
       assert((await page.$(`#${id}`)) !== null, `missing control: #${id}`);
     }
+    // JPEG quality has no meaning for PNG, so its field is disabled until JPEG is selected.
+    const chooseFormat = (value: string) => page.evaluate((format) => {
+      const select = document.getElementById("format") as HTMLSelectElement;
+      select.value = format;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }, value);
+    assert(await page.$eval("#quality", (node) => (node as HTMLInputElement).disabled),
+      "JPEG quality should be disabled while PNG is selected");
+    await chooseFormat("jpeg");
+    await page.waitForTimeout(100);
+    assert(!(await page.$eval("#quality", (node) => (node as HTMLInputElement).disabled)),
+      "JPEG quality should be enabled for JPEG");
+    await chooseFormat("png");
+    await page.waitForTimeout(100);
 
     // The dynamic Monitor preset detects the display resolution on open and applies it like any preset.
     const screenSize = await page.evaluate(() => ({ w: window.screen.width, h: window.screen.height }));
@@ -560,6 +575,11 @@ async function main(): Promise<void> {
     const small = await context.newPage();
     await small.addInitScript(() => {
       Object.defineProperty(navigator, "deviceMemory", { get: () => 4, configurable: true });
+      // The popup now prefers the exact system APIs, so the 4 GB stub must cover them too.
+      const system = (chrome as unknown as { system?: Record<string, unknown> }).system ?? {};
+      system.memory = { getInfo: async () => ({ capacity: 4 * 1024 ** 3 }) };
+      system.cpu = { getInfo: async () => ({ numOfProcessors: 4, modelName: "Test CPU", archName: "x86_64" }) };
+      Object.defineProperty(chrome, "system", { value: system, configurable: true });
     });
     await small.setViewportSize({ width: 380, height: 600 });
     await small.goto(`chrome-extension://${extensionId}/popup.html`);

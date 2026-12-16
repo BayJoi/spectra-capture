@@ -2,7 +2,7 @@ import { en } from "../i18n/en";
 import { sleep, withTimeout } from "../shared/async";
 import { CaptureError } from "../shared/errors";
 import type { CaptureOptions } from "../shared/types";
-import { DEFAULT_CAPS, MAX_TEXTURE_SIZE_EXPRESSION, probedMaxSide, type Caps } from "../shared/caps";
+import { DEFAULT_CAPS, MAX_TEXTURE_SIZE_EXPRESSION, capsForFormat, needsStreamingPng, probedMaxSide, type Caps } from "../shared/caps";
 import type { TabWatch } from "./chrome-transport";
 import type { CleanupStack } from "./cleanup";
 import { DebuggerSession } from "./debugger-session";
@@ -15,6 +15,8 @@ import { pickRegion } from "./region-picker";
 import { applyHideFixed, clearPickerArtifacts, runCountdown } from "./effects";
 import { applyPreservedHover, clearPreservedHover, clearStaleHoverMarks, markCurrentHover } from "./hover-state";
 import { captureTiledRect } from "./tiled-capture";
+import { captureStreamingPngRect } from "./streaming-capture";
+import { streamFileName } from "../shared/opfs";
 import { readImageInfoFromBase64 } from "./image-validation";
 import { captureWithCapRetry, tiledWithCapRetry } from "./cap-retry";
 
@@ -28,9 +30,12 @@ function noteLarge(ctx: Context, assessment: OutputAssessment): void {
 
 /** The image bytes plus the size we expected before the image arrived. */
 export interface Captured {
-  data: string;
+  /** Base64 image data for the normal in-memory path. Absent when `stream` is set. */
+  data?: string;
   expectW: number;
   expectH: number;
+  /** A PNG written to OPFS by the streaming writer; only its path is kept in memory. */
+  stream?: { path: string; mime: "image/png" };
 }
 
 export interface Rect {
@@ -75,6 +80,11 @@ const stage = (ctx: Context, step: string, progress: number): void =>
  */
 function captureTimeout(pixels: number, timeouts: Timeouts): number {
   return Math.min(240_000, Math.max(timeouts.capture, Math.round(20_000 + (pixels / 1_000_000) * 1500)));
+}
+
+/** Streaming PNG is allowed to be very slow, so its timeout grows with the picture size. */
+function captureTimeoutStream(pixels: number, timeouts: Timeouts): number {
+  return Math.min(86_400_000, Math.max(600_000, Math.round(60_000 + (pixels / 1_000_000) * 30_000), timeouts.capture));
 }
 
 /** Where the page is scrolled to, in CSS pixels. */
@@ -137,7 +147,7 @@ export class ChromiumBackend implements CaptureBackend {
     cdp: DebuggerSession,
     rect: Rect,
     assessment: OutputAssessment,
-    options: { format: "png" | "jpeg"; quality: number; firstScreenCssHeight?: number; afterFirstScreen?: () => Promise<void> },
+    options: { format: "png" | "jpeg"; quality: number; squoosh?: boolean; firstScreenCssHeight?: number; afterFirstScreen?: () => Promise<void> },
   ): Promise<string> {
     stage(ctx, en.steps.capturing, 4);
     const result = await tiledWithCapRetry({
@@ -156,7 +166,7 @@ export class ChromiumBackend implements CaptureBackend {
       ),
     });
     ctx.caps = result.caps;
-    ctx.env.log.info(en.logs.tiled(result.tiles));
+    if (result.tiles > 1) ctx.env.log.info(en.logs.tiled(result.tiles));
     return result.data;
   }
 
@@ -171,7 +181,7 @@ export class ChromiumBackend implements CaptureBackend {
     rect: Rect,
     assessment: OutputAssessment,
     singleShot: () => Promise<string>,
-    options: { format: "png" | "jpeg"; quality: number },
+    options: { format: "png" | "jpeg"; quality: number; squoosh?: boolean },
     beforeRetry?: () => Promise<void>,
   ): Promise<string> {
     const result = await captureWithCapRetry({
@@ -191,16 +201,70 @@ export class ChromiumBackend implements CaptureBackend {
     return result.data;
   }
 
-  /** One rectangle: a single shot when it fits, a grid of tiles when it does not. */
+  /** Assessment with the format's limits: PNG in Max mode may pass the canvas area and RAM budget. */
+  private assess(ctx: Context, width: number, height: number, dpr: number): OutputAssessment {
+    return assessOutput(width, height, dpr, capsForFormat(ctx.caps ?? DEFAULT_CAPS, ctx.opts.format, ctx.opts.extreme));
+  }
+
+  /** True when this PNG needs the streaming writer (past the canvas area or this machine's budget). */
+  private wantsStreaming(ctx: Context, assessment: OutputAssessment): boolean {
+    return ctx.opts.format === "png" && needsStreamingPng(assessment.outW, assessment.outH, ctx.caps ?? DEFAULT_CAPS);
+  }
+
+  /** Writes the rectangle tile by tile into a streaming PNG in OPFS, retrying with a smaller cap if needed. */
+  private async captureStreamedPng(
+    ctx: Context,
+    cdp: DebuggerSession,
+    rect: Rect,
+    assessment: OutputAssessment,
+    options: { firstScreenCssHeight?: number; afterFirstScreen?: () => Promise<void> },
+  ): Promise<Captured> {
+    stage(ctx, en.steps.capturing, 4);
+    let caps = ctx.caps ?? DEFAULT_CAPS;
+    const path = streamFileName(ctx.jobId);
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const result = await withTimeout(
+          captureStreamingPngRect(cdp, rect, ctx.opts.dpr, {
+            caps,
+            path,
+            firstScreenCssHeight: options.firstScreenCssHeight,
+            afterFirstScreen: options.afterFirstScreen,
+            onProgress: (done, total) => {
+              ctx.env.report(ctx.jobId, { step: en.ui.tileProgress(done, total), progress: 4 });
+            },
+          }),
+          captureTimeoutStream(assessment.pixels, ctx.timeouts),
+          en.labels.capture,
+        );
+        ctx.caps = caps;
+        ctx.env.log.info(en.logs.streamed(result.tiles));
+        return { stream: { path: result.path, mime: "image/png" }, expectW: assessment.outW, expectH: assessment.outH };
+      } catch (error) {
+        const failedTile = error instanceof CaptureError ? error.details.tileCap : undefined;
+        if (failedTile === undefined || attempt >= 3 || caps.maxSide <= 2048) throw error;
+        ctx.env.log.warn(en.logs.capRetry(failedTile));
+        caps = { ...caps, maxSide: Math.max(2048, Math.floor(caps.maxSide / 2)) };
+      }
+    }
+  }
+
+  /** One rectangle: streaming PNG when needed, a single shot when it fits, else a grid of tiles. */
   private async captureRect(
     ctx: Context,
     cdp: DebuggerSession,
     rect: Rect,
     assessment: OutputAssessment,
-    options: { format: "png" | "jpeg"; quality: number; firstScreenCssHeight?: number; afterFirstScreen?: () => Promise<void> },
-  ): Promise<string> {
-    if (assessment.singleShot && !options.firstScreenCssHeight) {
-      return this.singleShotWithRetry(
+    options: { format: "png" | "jpeg"; quality: number; squoosh?: boolean; firstScreenCssHeight?: number; afterFirstScreen?: () => Promise<void> },
+  ): Promise<Captured> {
+    if (this.wantsStreaming(ctx, assessment)) {
+      // Refuse before any tile or stream file is made: the editor and clipboard need the whole
+      // picture in memory, which streaming avoids on purpose.
+      if (ctx.opts.annotate || ctx.opts.copyToClipboard) throw new CaptureError("TOO_LARGE", en.errors.STREAM_TOOLS);
+      return this.captureStreamedPng(ctx, cdp, rect, assessment, options);
+    }
+    if (assessment.singleShot && !options.firstScreenCssHeight && !(options.squoosh && options.format === "jpeg")) {
+      const data = await this.singleShotWithRetry(
         ctx,
         cdp,
         rect,
@@ -212,8 +276,10 @@ export class ChromiumBackend implements CaptureBackend {
         ),
         options,
       );
+      return { data, expectW: assessment.outW, expectH: assessment.outH };
     }
-    return this.captureTiled(ctx, cdp, rect, assessment, options);
+    const data = await this.captureTiled(ctx, cdp, rect, assessment, options);
+    return { data, expectW: assessment.outW, expectH: assessment.outH };
   }
 
   /**
@@ -304,9 +370,11 @@ export class ChromiumBackend implements CaptureBackend {
       await clearPickerArtifacts(cdp);
       if (watch.aborted()) throw new CaptureError("NAVIGATED");
       if (ctx.detachedReason) throw new CaptureError("DETACHED");
-      const assessment = assessOutput(region.width, region.height, opts.dpr, ctx.caps);
+      // Area and Element pick after the popup closed, so there is no second press to give. The
+      // pick itself is the confirmation; the gate still refuses a picture past the hard limits.
+      const assessment = this.assess(ctx, region.width, region.height, opts.dpr);
       noteLarge(ctx, assessment);
-      gate(assessment, opts.confirmLarge);
+      gate(assessment, true);
       env.log.info(kind === "region" ? en.logs.regionPicked(region.width, region.height) : en.logs.elementPicked);
 
       // Chrome keeps the inspector highlight alive for the lifetime of the debugger attachment —
@@ -328,8 +396,7 @@ export class ChromiumBackend implements CaptureBackend {
       const hovered = await applyPreservedHover(cdp);
       if (hovered > 0) env.log.info(en.logs.hoverPreserved(hovered));
       await sleep(timeouts.settle);
-      const data = await this.captureRect(ctx, cdp, region, assessment, opts);
-      return { data, expectW: assessment.outW, expectH: assessment.outH };
+      return this.captureRect(ctx, cdp, region, assessment, opts);
     }
 
     if (opts.mode === "fullpage") await this.freezeCurrentHover(ctx, cdp);
@@ -337,9 +404,9 @@ export class ChromiumBackend implements CaptureBackend {
     if (opts.mode === "viewport") {
       stage(ctx, en.steps.capturing, 4);
       await this.freezeCurrentHover(ctx, cdp);
-      const assessment = assessOutput(opts.width, opts.height, opts.dpr, ctx.caps);
+      const assessment = this.assess(ctx, opts.width, opts.height, opts.dpr);
       const rect = { x: 0, y: 0, width: opts.width, height: opts.height };
-      if (assessment.singleShot) {
+      if (assessment.singleShot && !this.wantsStreaming(ctx, assessment) && !(opts.squoosh && opts.format === "jpeg")) {
         const data = await this.singleShotWithRetry(
           ctx,
           cdp,
@@ -352,8 +419,7 @@ export class ChromiumBackend implements CaptureBackend {
         return { data, expectW: assessment.outW, expectH: assessment.outH };
       }
       await this.resetScrollForTiles(ctx, cdp);
-      const data = await this.captureRect(ctx, cdp, rect, assessment, opts);
-      return { data, expectW: assessment.outW, expectH: assessment.outH };
+      return this.captureRect(ctx, cdp, rect, assessment, opts);
     }
 
     stage(ctx, en.steps.measuring, 4);
@@ -361,13 +427,14 @@ export class ChromiumBackend implements CaptureBackend {
     // The popup has no way to read the page, so the real height is kept for its density menu.
     // Its width and page URL are kept too: the height only applies to that page at that width.
     ctx.env.rememberPageHeight?.(ctx.tabId, opts.width, cssHeight, ctx.url);
-    const assessment = assessOutput(opts.width, cssHeight, opts.dpr, ctx.caps);
+    const assessment = this.assess(ctx, opts.width, cssHeight, opts.dpr);
     noteLarge(ctx, assessment);
     gate(assessment, opts.confirmLarge);
     const options = hideAfterFirst
       ? {
         format: opts.format,
         quality: opts.quality,
+        squoosh: opts.squoosh,
         // One screen first, so a sticky header appears once at the top of the page.
         firstScreenCssHeight: opts.height,
         afterFirstScreen: async () => {
@@ -376,11 +443,11 @@ export class ChromiumBackend implements CaptureBackend {
           env.log.info(en.logs.fixedHiddenAfterFirst);
         },
       }
-      : { format: opts.format, quality: opts.quality };
+      : { format: opts.format, quality: opts.quality, squoosh: opts.squoosh };
     stage(ctx, en.steps.capturing, 4);
     const fullRect = { x: 0, y: 0, width: opts.width, height: cssHeight };
-    const data = assessment.singleShot && !hideAfterFirst
-      ? await this.singleShotWithRetry(
+    if (assessment.singleShot && !hideAfterFirst && !this.wantsStreaming(ctx, assessment) && !(opts.squoosh && opts.format === "jpeg")) {
+      const data = await this.singleShotWithRetry(
         ctx,
         cdp,
         fullRect,
@@ -391,8 +458,9 @@ export class ChromiumBackend implements CaptureBackend {
           en.labels.capture,
         ),
         options,
-      )
-      : await this.captureRect(ctx, cdp, fullRect, assessment, options);
-    return { data, expectW: assessment.outW, expectH: assessment.outH };
+      );
+      return { data, expectW: assessment.outW, expectH: assessment.outH };
+    }
+    return this.captureRect(ctx, cdp, fullRect, assessment, options);
   }
 }

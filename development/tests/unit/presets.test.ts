@@ -54,8 +54,9 @@ describe("monitor resolution preset", () => {
 
   test("out-of-range or non-integer screens are refused, not clamped", () => {
     expect(monitorPreset(100, 100)).toBeNull();
-    expect(monitorPreset(20000, 1080)).toBeNull();
-    expect(monitorPreset(1920, 20000)).toBeNull();
+    expect(monitorPreset(65536, 1080)).toBeNull();
+    expect(monitorPreset(1920, 65536)).toBeNull();
+    expect(monitorPreset(65535, 1080)?.width).toBe(65535);
     expect(monitorPreset(1920.5, 1080)).toBeNull();
   });
 

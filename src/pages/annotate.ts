@@ -28,6 +28,8 @@ import {
   type PreviewSetting,
 } from "../shared/preview-scale";
 import type { ImageFormat } from "../shared/types";
+import { isLargeEditorImage } from "../shared/editor";
+import { readImageInfoFromBlob } from "../capture/image-validation";
 
 const MAX_UNDO = 50;
 const MIXED = Symbol("mixed");
@@ -310,6 +312,11 @@ function withAlpha(color: string, alpha: number): string {
 }
 
 const app = el<HTMLElement>("app");
+const largeGate = el<HTMLElement>("large-gate");
+const largeTitle = el<HTMLElement>("large-title");
+const largeText = el<HTMLElement>("large-text");
+const largeNext = el<HTMLButtonElement>("large-next");
+const largeCancel = el<HTMLButtonElement>("large-cancel");
 const stage = el<HTMLElement>("stage");
 const canvas = el<HTMLCanvasElement>("canvas");
 const ctx = canvas.getContext("2d")!;
@@ -4433,6 +4440,52 @@ function setTool(next: Tool): void {
   }
 }
 
+/**
+ * Asks before a picture above 16,384 px per side is decoded. The setting must be on, and then two
+ * separate clicks are needed; Cancel closes the tab without decoding anything.
+ */
+function confirmLargeImage(width: number, height: number, allowed: boolean): Promise<boolean> {
+  return new Promise((resolve) => {
+    const size = `${width} × ${height} px`;
+    largeGate.hidden = false;
+    app.inert = true;
+    const close = (proceed: boolean): void => {
+      largeGate.hidden = true;
+      app.inert = false;
+      if (!proceed) window.close();
+      resolve(proceed);
+    };
+    if (!allowed) {
+      largeTitle.textContent = "Image too large for the editor";
+      largeText.textContent = `This screenshot is ${size}. The editor is blocked above 16,384 px per side because it can be extremely slow and use a lot of memory. Save it as a file instead, or turn on Allow large editor images in Settings first.`;
+      largeNext.hidden = true;
+      largeCancel.textContent = "Close tab";
+      largeCancel.onclick = () => window.close();
+      largeCancel.focus();
+      resolve(false);
+      return;
+    }
+    largeCancel.onclick = () => close(false);
+    let step = 1;
+    largeTitle.textContent = "This image is very large";
+    largeText.textContent = `This screenshot is ${size}. The editor is blocked above 16,384 px per side by default because decoding and repainting it can be extremely slow and use a lot of memory.`;
+    largeNext.textContent = "Continue";
+    largeCancel.textContent = "Cancel";
+    largeNext.onclick = () => {
+      if (step === 1) {
+        step = 2;
+        largeTitle.textContent = "Open the large editor anyway?";
+        largeText.textContent = `The editor will try to decode and draw ${size}. This can freeze the tab or run out of memory. Close this tab now to stop.`;
+        largeNext.textContent = "Open editor";
+        largeNext.focus();
+        return;
+      }
+      close(true);
+    };
+    largeNext.focus();
+  });
+}
+
 async function init(): Promise<void> {
   buildSegments(); buildBlendList(); buildPreviewList();
   for (const range of [widthRange, opacity, dimRange, headSize, fontSize, shadowX, shadowY, shadowBlur, shadowOpacity, exportQuality]) enhanceRange(range);
@@ -4443,8 +4496,10 @@ async function init(): Promise<void> {
   updateHistoryButtons();
   renderLayers();
   wire();
+  let allowLargeEditor = false;
   try {
-    const stored = await chrome.storage.local.get(["annotateOneShot", "annotateRecent", "annotateMerge", "annotateGuides"]);
+    const stored = await chrome.storage.local.get(["annotateOneShot", "annotateRecent", "annotateMerge", "annotateGuides", "largeEditor"]);
+    allowLargeEditor = stored["largeEditor"] === true;
     oneShot = stored["annotateOneShot"] !== false;
     mergeStrokes = stored["annotateMerge"] !== false;
     guidesOn = stored["annotateGuides"] !== false;
@@ -4474,6 +4529,16 @@ async function init(): Promise<void> {
     return;
   }
   pending = image;
+  const info = await readImageInfoFromBlob(image.blob);
+  if (info && isLargeEditorImage(info.width, info.height)) {
+    const proceed = await confirmLargeImage(info.width, info.height, allowLargeEditor);
+    if (!proceed) {
+      dims.textContent = `${info.width} × ${info.height} px`;
+      setStatus(allowLargeEditor ? "Large editor cancelled" : "Editor blocked for large image", "error");
+      undoBtn.disabled = true; redoBtn.disabled = true; clearBtn.disabled = true; saveBtn.disabled = true;
+      return;
+    }
+  }
   try {
     imageUrl = URL.createObjectURL(image.blob);
     const img = new Image();

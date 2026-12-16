@@ -47,8 +47,16 @@ export const en = {
     densityAdjusted: (chosen: string, shown: string, cause: string) =>
       `${chosen}× does not fit this size, so ${shown}× is used · ${cause}`,
     densityNone: (cause: string) => `This size is too large at every density · ${cause}`,
-    limitCanvas: "the browser canvas stops at 32 767 px per side",
+    limitSide: "the browser canvas stops at 65 535 px per side",
+    limitArea: "the browser canvas stops at about 268.4 MP",
     limitMemory: (mp: string) => `this machine allows about ${mp} MP`,
+    maxPngHint: "Max PNG size (slow) lifts this limit for PNG.",
+    squoosh: "Squoosh compression",
+    extreme: "Max PNG size (slow)",
+    squooshHint: "Recompress PNG and JPEG with Squoosh codecs. Smaller files, slower saves.",
+    extremeHint: "Ignore the memory budget and canvas area limit for PNG. Streams the file to disk in small pieces; very slow.",
+    largeEditor: "Allow large editor images",
+    largeEditorHint: "Open the editor for screenshots above 16,384 px per side. The editor asks twice first and can be very slow.",
     tileProgress: (done: number, total: number) => `tile ${done} of ${total}`,
     qualityShort: "JPEG quality",
     optionsTitle: "Options",
@@ -87,6 +95,9 @@ export const en = {
     largeWarning: (mp: string, seconds: string, longest: string) =>
       `Large picture: ${mp} MP. It may take about ${seconds} s, or up to ${longest} s for a detailed page. ` +
       `It also needs much memory, and a slower computer takes longer.`,
+    streamWarning: (mp: string, seconds: string, longest: string) =>
+      `Very large PNG: ${mp} MP. Streaming PNG writes the file in small pieces, so it can fit in low memory, ` +
+      `but it is very slow and needs disk space. It may take about ${seconds} s, or up to ${longest} s.`,
     statusReady: "Ready",
     statusSaved: "Saved",
     statusStopped: "Stopped. See Console.",
@@ -185,14 +196,14 @@ export const en = {
     atMost: (n: number) => `must be at most ${n}`,
     wrongType: "has the wrong type",
     oneOf: (list: string) => `must be one of ${list}`,
-    density: "must be between 1× and 16×, in steps of 0.5",
+    density: "must be between 1× and 128×, in steps of 0.5",
     mode: "must be Visible, Full page, Area or Element",
     format: "must be PNG or JPEG",
     missing: "are missing",
     perSide: (w: number, h: number, limit: number, suggested: string) =>
       `Output would be ${w} × ${h} px. The browser canvas stops at ${limit} px per side. Use ${suggested}× or less, or a smaller size.`,
-    totalPixels: (mp: string, limit: string, suggested: string) =>
-      `Output would be about ${mp} MP. This machine allows about ${limit} MP. Use ${suggested}× or less, or a smaller size.`,
+    totalPixels: (mp: string, limit: string, suggested: string, cause: "area" | "memory") =>
+      `Output would be about ${mp} MP. ${cause === "area" ? "The browser canvas" : "This machine"} allows about ${limit} MP. Use ${suggested}× or less, or a smaller size.`,
   },
   errors: {
     INVALID_INPUT: "Some input is not valid.",
@@ -210,6 +221,7 @@ export const en = {
     TOO_LARGE: "The output is too large.",
     CONFIRM_REQUIRED: "Large capture needs confirmation.",
     IMAGE_INVALID: "The image could not be checked, so it was not saved.",
+    STREAM_TOOLS: "Streaming PNG can only be saved as a file. Turn off Annotate and Copy to clipboard for it.",
     DOWNLOAD_FAILED: "The file could not be saved.",
     BUSY: "A capture is already running.",
     INTERRUPTED: "The capture was interrupted when the background worker stopped. Nothing was saved.",
@@ -257,7 +269,14 @@ export const en = {
     copiedOnly: "Copied the picture to the clipboard. No file was saved.",
     commandFailed: (code: string) => `The keyboard shortcut could not capture (${code}).`,
     annotateOpened: "The annotation editor was opened in a new tab.",
+    annotateSkippedLarge: (w: number, h: number) =>
+      `The image is ${w} × ${h} px, above the 16,384 px editor limit. It was saved without opening the editor.`,
     tiled: (n: number) => `Large picture captured in ${n} tiles and stitched locally.`,
+    streamed: (n: number) => `Large PNG captured in ${n} tiles and written as a streaming file.`,
+    squooshPng: (before: number, after: number) =>
+      `Squoosh OxiPNG reduced the PNG from ${before} to ${after} bytes.`,
+    squooshSkipped: "Squoosh compression was skipped for this very large or streaming picture.",
+    squooshFailed: "Squoosh compression failed; the picture was saved with the standard encoder.",
     capRetry: (cap: number) =>
       `The GPU reported a ${cap} px texture cap, but the screenshot did not match it. Retrying in tiles.`,
     largeStart: (mp: string) =>

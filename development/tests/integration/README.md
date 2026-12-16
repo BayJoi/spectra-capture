@@ -1,4 +1,4 @@
-# Manual browser steps (version 0.10.0)
+# Manual browser steps (version 1.0.0)
 
 The automated Playwright tests load the real unpacked extension in Chromium, but a human pass is
 still useful for devices and visual checks. Install the extension first (see INSTALL.txt). Then do

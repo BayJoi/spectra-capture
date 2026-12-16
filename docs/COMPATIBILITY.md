@@ -47,7 +47,7 @@ The visible and full page sizes were measured with the real built extension in C
 
 ## Pixel density and size limits
 
-Density goes in half steps from 1× to the computed maximum. The menu shows a fixed ladder up to 16× plus a computed **Max** row for the current size and mode. Entries that would not fit are greyed out. A small viewport goes past 16×: 390 × 844 reaches 28.5×. Area and Element have no size until the pick, so their list uses the viewport as an upper bound. That one size goes past 16× in all four modes.
+Density goes in half steps from 1× to the computed maximum. The menu shows common ladder steps and marks the computed maximum for the current size and mode as **Max**. There is no fixed 16× ceiling: higher steps stay visible but greyed out when they do not fit, and the Max row goes above 16× whenever the machine and canvas allow (390 × 844 reaches 28.5× on the test machine). Area and Element have no size until the pick, so their list uses the viewport as an upper bound, and that maximum applies in all four modes.
 
 When the chosen density no longer fits, the menu shows the highest one that does and the hint says why. A refused capture names the limit and the density that fits. If no density fits, every row is greyed out and the hint says the size is too large at every density.
 
@@ -55,20 +55,37 @@ Full page has no height field. The menu, the time warning and the request check 
 
 A load while the popup is open drops the height at once. The URL before the `#` tells a page load from a hash change. While the popup is open, a reload of the same URL also drops the height, because a reload can fetch a different page. A load or reload while the popup is closed is not seen. The stored URL does the check at the next popup open, so a new page in that tab cannot inherit the old height. Reloading the same page while the popup is closed keeps the record. Nothing watches the tab while the popup is closed. The worker still measures the real document height at capture time: a taller page is saved at that height, and a page that cannot fit any density is refused.
 
-There is no fixed 100 MP or 16 384 px limit. Earlier versions said there was, in this file and in the UI. That was wrong, and it is corrected here and in the guide. The only limits are the machine and the browser canvas in the table below.
+There is no fixed pixel ceiling below the browser canvas limits. Earlier versions claimed fixed limits; that was wrong and is corrected here and in the guide. The only limits are the machine and the browser canvas in the table below, plus the opt-in PNG streaming limit shown there.
 
-The GPU does not limit the picture size. A rectangle is taken as a grid of tiles. Each tile is a document clip that fits the screenshot caps. The worker stitches the tiles on an `OffscreenCanvas`. The GPU's `MAX_TEXTURE_SIZE` (read once per capture; 16384 if it cannot be read) only sets the tile size. If a screenshot or tile comes back empty or smaller than asked, the cap is halved (lowest value 2048) and the picture is taken again in tiles. A card that reports a cap it cannot hold still saves a correct image.
+The GPU does not limit the stitched or streamed picture size. A rectangle is taken as a grid of tiles. Each tile is a document clip that fits the screenshot caps. For a normal canvas result the worker stitches the tiles on an `OffscreenCanvas`. For a streaming PNG it feeds them, band by band, into the streaming writer. The GPU's `MAX_TEXTURE_SIZE` (probed once per capture; 16384 fallback, and the page probe replaces the worker's guess) is hardware and driver dependent and only sets the tile size. If a screenshot or tile comes back empty or smaller than asked, the cap is halved (lowest value 2048) and the picture is taken again in tiles. A card that reports a cap it cannot hold still saves a correct image.
+
+The outer canvas limits are Chromium constants, not guesses. `CanvasRenderingContextHost::IsValidImageSize()` uses `kMaxSkiaDim = 65535` and `kMaxCanvasArea = 32768 * 8192 = 268 435 456` px (2^28). A local Chromium 159 probe drew and exported a 65 535 × 200 OffscreenCanvas PNG and failed at 65 536. The limits do not change with hardware. Hardware changes what is practical inside them: each screenshot is limited by the GPU's `MAX_TEXTURE_SIZE`, and the stitched RGBA canvas needs 4 bytes per pixel (about 1 GiB at 268 MP), so the RAM-based budget stays below the canvas cap and tile size steps down on low-RAM or low-thread machines. Normally the saved PNG or JPEG is encoded by `OffscreenCanvas`, so Chromium's canvas limits bound the file; JPEG also has a 65 535 px per-side format limit.
+
+The optional **Max PNG size (slow)** switch adds one exception for PNG only. The streaming writer (`src/capture/streaming-png.ts`, `src/capture/streaming-capture.ts`) takes tiles in bands, filters each row with Up, compresses with native `CompressionStream("deflate")` and appends IDAT chunks to an OPFS temp file. It never creates a full-size canvas, so it can write up to `STREAM_MAX_PIXELS = 65 535² = 4 294 836 225` px, still with the 65 535 CSS px per-side input limit. A local Chromium 159 probe decoded PNGs at 70 000 × 2 and 200 000 × 1 and emulated a 65 535 px viewport, so 65 535 px per side works. On a 2 GB machine the normal pixel budget is still 25 MP; with Max PNG on, a larger PNG is captured in 4 MP tiles and 8 MP bands, so it is practical but very slow. Streaming PNG is file-only: Annotate and Copy to clipboard are refused. JPEG keeps its normal budget and 65 535 px format limit. A streaming result is saved through an offscreen blob URL and the OPFS temp file is removed on release or failure.
+
+Density rows above the highest value that fits stay visible but disabled. Each disabled row has a `title` that names the limit, and the hint names the same limit. At 1920 × 1080, 12× is 298.6 MP and 16× is 530.8 MP, both past the 268.4 MP canvas area, so the normal menu stops at 11×. With **Max PNG size (slow)** on for PNG, 12× and 16× become available and stream to disk; JPEG keeps the 11× limit.
+
+The optional **Squoosh compression** switch uses local bundled WebAssembly codecs: OxiPNG recompresses a non-streaming PNG losslessly (kept only when it is smaller) and MozJPEG encodes a JPEG from RGBA pixels as a progressive JPEG at the chosen quality. Both are limited to 64 MP (`SQUOOSH_MAX_PIXELS = 64 000 000`); streaming PNG skips Squoosh, and any failure falls back to the standard encoder. No code or data is downloaded.
+
+The annotation editor loads the whole picture into one canvas. A capture with either side above 16,384 px is therefore saved as a normal file and does not open the editor by default; the Console logs why. The **Allow large editor images** setting (off by default, under Settings → Capture) turns the editor back on for those sizes. When it is on, the editor reads only the image header, shows a first warning, then a second warning, and decodes nothing until the second click on **Open editor**. Cancel or Escape closes the tab before decoding. The setting and gate are covered by unit tests and `e2e:large-gate`.
+
+The popup reads RAM locally for the density budget. The worker reads RAM and CPU threads locally for the pixel and tile budget. RAM comes from `chrome.system.memory` when available, then `navigator.deviceMemory`, then 8 GB. CPU threads come from `chrome.system.cpu`, then `navigator.hardwareConcurrency`, then 4. The capture session probes the page's GPU `MAX_TEXTURE_SIZE` through one short WebGL context. CPU threads and RAM set the tile budget: 4 MP up to 2 GB, 12 MP up to 4 GB or 2 threads, 16 MP up to 8 GB or 4 threads, and 24 MP above that. Streaming bands are 8 MP for the 4 MP tile class, 16 MP for the 12 MP class, and 32 MP above that.
 
 | Limit | Value | Why |
 | --- | --- | --- |
-| CSS size | 16 384 px per side | The size fields accept up to 16K at 1× |
-| One screenshot | GPU `MAX_TEXTURE_SIZE` per side, 64 MP | A screenshot is a compositor texture |
-| One tile | 24 MP, and the side cap | Keeps decode and draw memory small |
-| Stitched picture | 32 767 px per side, 268 435 456 px | Blink's canvas limits; past them the canvas draws nothing |
-| Pixel budget | `min(268 M, max(25 M, deviceMemory × 12.5 M))` | Follows the machine's RAM |
-| Confirmation | `max(40 M, 40% of the budget)` | A large job is never started by one press |
+| CSS size | 65 535 px per side | The size fields accept Chromium's canvas side limit at 1× |
+| One screenshot | GPU `MAX_TEXTURE_SIZE` per side, 64 MP | A screenshot is a compositor texture; the exact cap depends on the GPU and driver |
+| One tile | 4, 12, 16 or 24 MP, and the side cap | Keeps decode and draw memory small; follows RAM and CPU threads |
+| Stitched picture (normal) | 65 535 px per side, 268 435 456 px | Chromium `kMaxSkiaDim` and `kMaxCanvasArea`; past them the canvas draws nothing |
+| Max PNG (optional) | PNG up to 65 535 px per side, `65 535² = 4 294 836 225` px | Streaming writer to OPFS; no full-size canvas; file only (no Annotate or Copy) |
+| Pixel budget | `min(268 M, max(25 M, RAM in GB × 12.5 M))` | Follows the detected RAM below the fixed canvas cap (system exact, browser estimate fallback) |
+| Streaming memory | One 8, 16 or 32 MP band plus one tile | Bounded memory on low-RAM machines; output size goes to disk |
+| Squoosh | OxiPNG or MozJPEG, up to 64 MP | Local bundled WASM; PNG lossless, JPEG progressive at chosen quality; skipped for streaming |
+| Confirmation | `max(40 M, 40% of the budget)` | Uses the original machine budget even with Max PNG on; Area/Element picks count as confirmation |
 
 Measured with the real extension on the test machine: Intel Core i5-12400F (6 cores, 12 threads), 32 GB DDR4, AMD Radeon RX 6600 with 8 GB video memory, Windows 10 Pro, Chromium 159.0.8154.6 (Playwright build 1255). Chromium reports 32 GB, so the budget hits the 268 MP canvas cap. The graphics card only sets the tile size. Software drawing (`--disable-gpu`) is slower and still finished every capture. Commands and full results are in `TESTING.md` under Recorded runs on this machine.
+
+Later real-extension checks (`bun run e2e:streaming`, same 32 GB test machine): a 32 767 × 8 193 PNG (268 460 031 px, past the canvas area) streamed through 18 tiles and saved 1 085 739 bytes with the exact header. On an 800 × 600 test page, Squoosh OxiPNG reduced a 26 233-byte PNG to 9 756 bytes, and MozJPEG reduced a quality-80 JPEG from 23 957 to 18 155 bytes as a progressive file. A 2 GB machine was not physically measured; its 4 MP tiles and 8 MP bands are covered by unit tests.
 
 | Size | Density | Output | Tiles | Time (software / GPU) | PNG |
 | --- | --- | --- | --- | --- | --- |
@@ -84,7 +101,7 @@ The times and PNG sizes were measured before every PNG screenshot asked for Chro
 
 Every size matched its header exactly, and the worker logged no error. A separate check captures a fixture where every CSS row has a unique colour. It compares each device row of the stitched image with the row it must show: 1×, 6× (one shot, two columns and seven tile rows) and 15.5× (18 tiles) all matched with drift 0. No band is repeated or lost at a seam. A 6× capture at 1366 × 768 is one screenshot on a 16384 px GPU and a grid on a smaller one, with the same result.
 
-Above 3× the page is rendered as a real high-density screen. Then `srcset`, `image-set()` and `min-resolution` rules may serve different images than at 1×. A page that moves during capture can still leave a blank or cut edge: a hover menu, an animation, a video, a late image. The guide says what to do: the lazy-image scroll pass, a capture delay, or Area and Element for a still part. A page taller than the canvas is refused, never saved half done. A visible-area capture that needs tiles scrolls to the top first and restores the scroll position afterwards. Tiles are document clips, so fixed elements would otherwise move between them.
+Above 3× the page is rendered as a real high-density screen. Then `srcset`, `image-set()` and `min-resolution` rules may serve different images than at 1×. A page that moves during capture can still leave a blank or cut edge: a hover menu, an animation, a video, a late image. The guide says what to do: the lazy-image scroll pass, a capture delay, or Area and Element for a still part. A page taller than the canvas is refused, never saved half done, unless **Max PNG size (slow)** is on for PNG and the result is within 65 535² px; that streaming path is file-only. A visible-area capture that needs tiles scrolls to the top first and restores the scroll position afterwards. Tiles are document clips, so fixed elements would otherwise move between them.
 
 ## Keyboard shortcuts
 

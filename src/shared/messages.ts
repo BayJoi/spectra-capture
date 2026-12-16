@@ -33,6 +33,7 @@ export type OffscreenRequest =
   | { target: "offscreen"; type: "BEGIN"; jobId: string; mime: string }
   | { target: "offscreen"; type: "CHUNK"; jobId: string; data: string }
   | { target: "offscreen"; type: "FINISH"; jobId: string }
+  | { target: "offscreen"; type: "OPEN_FILE"; jobId: string; path: string; mime: string }
   | { target: "offscreen"; type: "RELEASE"; jobId: string };
 
 export type OffscreenResponse = { ok: true; url?: string } | { ok: false; reason: string };

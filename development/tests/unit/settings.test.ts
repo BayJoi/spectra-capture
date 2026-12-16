@@ -94,6 +94,23 @@ describe("sanitizePrefs", () => {
     expect(sanitizePrefs({}).folderOn).toBe(false);
   });
 
+  test("Squoosh, Max PNG and the large editor are stored as booleans and default off", () => {
+    expect(sanitizePrefs({}).squoosh).toBe(false);
+    expect(sanitizePrefs({}).extreme).toBe(false);
+    expect(sanitizePrefs({}).largeEditor).toBe(false);
+    expect(sanitizePrefs({ squoosh: true, extreme: true, largeEditor: true })).toMatchObject({
+      squoosh: true, extreme: true, largeEditor: true,
+    });
+    expect(sanitizePrefs({ squoosh: "yes", extreme: 1, largeEditor: "yes" })).toMatchObject({
+      squoosh: false, extreme: false, largeEditor: false,
+    });
+  });
+
+  test("the large editor setting reaches capture options", () => {
+    expect(captureOptionsFromPrefs(DEFAULT_PREFS).largeEditor).toBe(false);
+    expect(captureOptionsFromPrefs({ ...DEFAULT_PREFS, largeEditor: true }).largeEditor).toBe(true);
+  });
+
   test("keeps only the newest saved sizes", () => {
     const sizes = Array.from({ length: 9 }, (_, i) => ({ width: 300 + i, height: 400, dpr: 1 }));
     expect(sanitizePrefs({ savedSizes: sizes }).savedSizes).toHaveLength(MAX_SAVED_SIZES);

@@ -115,6 +115,7 @@ export class Dropdown {
     el.id = `${this.button.getAttribute("aria-controls") ?? "dd-panel"}-opt-${index}`;
     el.style.setProperty("--i", String(index));
     el.textContent = option.textContent ?? "";
+    if (option.title) el.title = option.title;
     // Hovering only highlights. It does not scroll the list, so the list never moves under the pointer.
     el.addEventListener("pointerenter", () => {
       if (!option.disabled) this.setActive(index, false);

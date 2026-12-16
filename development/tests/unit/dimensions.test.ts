@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { allowedDprs, assessOutput, densityChoices, densityHeight, highestDpr, limitReason, LIMITS, maxDprFor, parseIntStrict, toMegapixels, validateCaptureOptions, validateRequest } from "../../../src/validation/dimensions";
 import { DPR_LADDER } from "../../../src/shared/types";
-import { capsForDevice } from "../../../src/shared/caps";
+import { capsForDevice, capsForFormat } from "../../../src/shared/caps";
 import { baseOptions } from "./helpers";
 
 describe("parseIntStrict", () => {
@@ -53,10 +53,10 @@ describe("validateCaptureOptions", () => {
     }
   });
 
-  test("accepts a 16K size and refuses one pixel more", () => {
-    expect(validateCaptureOptions({ ...baseOptions, width: 16384, height: 16384 }).ok).toBe(true);
-    expect(validateCaptureOptions({ ...baseOptions, width: 16385 })).toMatchObject({ ok: false, fields: ["width"] });
-    expect(validateCaptureOptions({ ...baseOptions, height: 16385 })).toMatchObject({ ok: false, fields: ["height"] });
+  test("accepts the canvas side limit and refuses one pixel more", () => {
+    expect(validateCaptureOptions({ ...baseOptions, width: 65535, height: 65535 }).ok).toBe(true);
+    expect(validateCaptureOptions({ ...baseOptions, width: 65536 })).toMatchObject({ ok: false, fields: ["width"] });
+    expect(validateCaptureOptions({ ...baseOptions, height: 65536 })).toMatchObject({ ok: false, fields: ["height"] });
   });
 
   test("rejects unknown modes and formats", () => {
@@ -95,7 +95,8 @@ describe("assessOutput", () => {
   });
 
   test("a side above the canvas limit is refused, with a density that fits", () => {
-    const result = assessOutput(20000, 1000, 2);
+    // 40,000 × 2 = 80,000 px wide, past Chromium's 65,535 px canvas side.
+    const result = assessOutput(40000, 1000, 2);
     expect(result.verdict).toBe("reject");
     expect(result.message).toContain("per side");
     expect(result.message).toContain("Use 1.5× or less");
@@ -105,7 +106,19 @@ describe("assessOutput", () => {
     const caps = capsForDevice(32);
     expect(assessOutput(16384, 200, 1, caps)).toMatchObject({ verdict: "ok", singleShot: true });
     expect(assessOutput(16384, 16384, 1, caps)).toMatchObject({ verdict: "confirm", singleShot: false });
-    expect(assessOutput(16384, 200, 2, caps)).toMatchObject({ verdict: "reject" });
+    // 2× is 32,768 px wide: past the old 32,767 limit, allowed and tiled on a 65,535 side canvas.
+    expect(assessOutput(16384, 200, 2, caps)).toMatchObject({ outW: 32768, outH: 400, verdict: "ok", singleShot: false });
+    expect(assessOutput(16384, 16384, 2, caps)).toMatchObject({ verdict: "reject" });
+  });
+
+  test("Chromium's 65,535 px side works at 1× and the 2^28 area cap rejects one row more", () => {
+    const caps = capsForDevice(32);
+    expect(assessOutput(32767, 200, 1, caps)).toMatchObject({ outW: 32767, outH: 200, verdict: "ok", singleShot: false });
+    expect(assessOutput(65535, 200, 1, caps)).toMatchObject({ outW: 65535, outH: 200, verdict: "ok", singleShot: false });
+    // 65,535 × 4,096 = 268,431,360 fits; the next row is 268,496,895, past 268,435,456.
+    expect(assessOutput(65535, 4096, 1, caps)).toMatchObject({ verdict: "confirm", singleShot: false });
+    expect(assessOutput(65535, 4097, 1, caps)).toMatchObject({ verdict: "reject" });
+    expect(assessOutput(65535, 65535, 1, caps)).toMatchObject({ verdict: "reject" });
   });
 
   test("a side over the GPU cap but inside the canvas is tiled, not refused", () => {
@@ -156,8 +169,8 @@ describe("allowedDprs and validateRequest", () => {
     expect(maxDprFor(390, 844, caps)).toBe(28.5);
     expect(maxDprFor(200, 200, caps)).toBe(81.5);
     expect(assessOutput(390, 844, 28.5, caps).verdict).toBe("confirm");
-    expect(limitReason(390, 844, caps)).toBe("memory");
-    expect(limitReason(16384, 200, caps)).toBe("canvas");
+    expect(limitReason(390, 844, caps)).toBe("area");
+    expect(limitReason(16384, 200, caps)).toBe("side");
   });
 
   test("a small budget refuses 10× but keeps the 6× goal", () => {
@@ -166,6 +179,28 @@ describe("allowedDprs and validateRequest", () => {
     expect(assessOutput(1366, 768, 6, caps).verdict).toBe("ok");
     // 6.5× is 44.3 MP, still inside 50 MP; 10× would be 105 MP.
     expect(highestDpr(1366, 768, "viewport", caps)).toBe(6.5);
+    expect(limitReason(1366, 768, caps)).toBe("memory");
+    expect(assessOutput(1366, 768, 10, caps).message).toContain("This machine allows about 50 MP");
+  });
+
+  test("1920 × 1080 stops at 11× on the canvas area, and Max PNG unlocks 12× and 16× for PNG only", () => {
+    const caps = capsForDevice(32);
+    expect(caps.maxPixels).toBe(268_435_456);
+    expect(highestDpr(1920, 1080, "viewport", caps)).toBe(11);
+    expect(allowedDprs(1920, 1080, "viewport", caps)).toContain(11);
+    expect(allowedDprs(1920, 1080, "viewport", caps)).not.toContain(12);
+    expect(allowedDprs(1920, 1080, "viewport", caps)).not.toContain(16);
+    expect(limitReason(1920, 1080, caps)).toBe("area");
+    const message = assessOutput(1920, 1080, 12, caps).message;
+    expect(message).toContain("The browser canvas allows about 268.4 MP");
+    expect(message).not.toContain("This machine");
+
+    const png = capsForFormat(caps, "png", true);
+    expect(highestDpr(1920, 1080, "viewport", png)).toBe(34);
+    expect(allowedDprs(1920, 1080, "viewport", png)).toEqual(expect.arrayContaining([12, 16]));
+    expect(limitReason(1920, 1080, png)).toBe("side");
+    expect(capsForFormat(caps, "jpeg", true)).toEqual(caps);
+    expect(allowedDprs(1920, 1080, "viewport", capsForFormat(caps, "jpeg", true))).not.toContain(16);
   });
 
   test("the menu lists the ladder plus the computed maximum", () => {
@@ -189,6 +224,27 @@ describe("allowedDprs and validateRequest", () => {
 
   test("validateRequest accepts a normal size", () => {
     expect(validateRequest(baseOptions).ok).toBe(true);
+  });
+
+  test("Max PNG lets PNG pass the RAM budget and canvas area, but not JPEG", () => {
+    const caps = capsForDevice(2);
+    const big = { ...baseOptions, width: 32_767, height: 8_193, dpr: 1, mode: "viewport" };
+    expect(validateRequest({ ...big, format: "png", extreme: true }, caps).ok).toBe(true);
+    expect(validateRequest({ ...big, format: "png", extreme: false }, caps).ok).toBe(false);
+    expect(validateRequest({ ...big, format: "jpeg", extreme: true }, caps).ok).toBe(false);
+    // The side cap still applies, and the option booleans survive validation.
+    const checked = validateCaptureOptions({ ...baseOptions, format: "png", extreme: true, squoosh: true });
+    expect(checked.ok && checked.value.extreme).toBe(true);
+    expect(checked.ok && checked.value.squoosh).toBe(true);
+    expect(validateCaptureOptions({ ...baseOptions, format: "png", extreme: true, width: 65_536 }).ok).toBe(false);
+  });
+
+  test("Max PNG unlocks the full side-limited density menu on a 2 GB machine", () => {
+    const small = capsForDevice(2);
+    const extended = capsForFormat(small, "png", true);
+    expect(highestDpr(1366, 768, "viewport", small)).toBe(4.5);
+    expect(highestDpr(1366, 768, "viewport", extended)).toBe(47.5);
+    expect(assessOutput(390, 844, 28.5, extended).verdict).toBe("confirm");
   });
 
   test("region and element modes reach the computed maximum, bounded by the viewport", () => {
@@ -296,6 +352,7 @@ describe("density support for every mode and size", () => {
   const SIZES: ReadonlyArray<readonly [number, number]> = [
     [390, 844], [800, 600], [1366, 768], [1440, 900], [1920, 1080],
     [3840, 2160], [6144, 3456], [7680, 4320], [16384, 200], [16384, 16384],
+    [32767, 200], [32767, 32767], [65535, 200], [65535, 4096], [65535, 4097],
   ];
   const MODES = ["viewport", "fullpage", "region", "element"] as const;
   const HEIGHTS = [null, 0, 6000, 12_000, 40_000];
@@ -347,12 +404,13 @@ describe("density support for every mode and size", () => {
     expect(densityHeight(900, "viewport", 12_000)).toBe(900);
     expect(densityHeight(844, "region", 12_000)).toBe(844);
     expect(densityHeight(844, "element", 12_000)).toBe(844);
-    // 1440 wide at the 6000 estimate offers 5×; the real 12 000 px page stops at 2.5×, because
-    // 3× would be 36 000 px tall and the canvas allows 32 767 px per side.
+    // 1440 wide at the 6000 estimate offers 5×; the real 12,000 px page stops at 3.5×, because
+    // 4× is 5,760 × 48,000 = 276.5 MP, past the 268.4 MP canvas area cap. The 48,000 px side is
+    // inside Chromium's 65,535 px side limit, so the budget is what stops it.
     expect(allowedDprs(1440, 900, "fullpage", caps)).toContain(5);
-    expect(allowedDprs(1440, 900, "fullpage", caps, 12_000)).toEqual([1, 1.5, 2, 2.5]);
-    expect(highestDpr(1440, 900, "fullpage", caps, 12_000)).toBe(2.5);
-    expect(limitReason(1440, densityHeight(900, "fullpage", 12_000), caps)).toBe("canvas");
+    expect(allowedDprs(1440, 900, "fullpage", caps, 12_000)).toEqual([1, 1.5, 2, 3, 3.5]);
+    expect(highestDpr(1440, 900, "fullpage", caps, 12_000)).toBe(3.5);
+    expect(limitReason(1440, densityHeight(900, "fullpage", 12_000), caps)).toBe("area");
   });
 
   test("a size that fits at no density greys out the whole menu", () => {

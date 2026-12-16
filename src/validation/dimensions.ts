@@ -13,7 +13,7 @@ import {
   type Dpr,
   type Region,
 } from "../shared/types";
-import { CANVAS_MAX_PIXELS, CANVAS_MAX_SIDE, DEFAULT_CAPS, type Caps } from "../shared/caps";
+import { CANVAS_MAX_PIXELS, CANVAS_MAX_SIDE, DEFAULT_CAPS, capsForFormat, type Caps } from "../shared/caps";
 
 /**
  * Output limits. They are enforced before and after capture rather than relying on browser caps.
@@ -21,9 +21,9 @@ import { CANVAS_MAX_PIXELS, CANVAS_MAX_SIDE, DEFAULT_CAPS, type Caps } from "../
  */
 export const LIMITS = {
   minCss: 200,
-  /** 16K in each direction at 1×, which is one screenshot side. Density is checked separately. */
-  maxCssWidth: 16384,
-  maxCssHeight: 16384,
+  /** Canvas side limit in CSS pixels at 1×. Density and the pixel budget are checked separately. */
+  maxCssWidth: CANVAS_MAX_SIDE,
+  maxCssHeight: CANVAS_MAX_SIDE,
   /** Per-side limit of one screenshot in device pixels, used when no caps are supplied. */
   maxOutputSide: DEFAULT_CAPS.maxSide,
   /** Hard per-side limit of the stitched canvas. */
@@ -137,12 +137,15 @@ export function validateCaptureOptions(input: unknown): Checked<CaptureOptions> 
       hideFixed: r.hideFixed === true,
       hideFixedAfterFirstScreen: r.hideFixed === true && r.hideFixedAfterFirstScreen === true,
       saveAs: r.saveAs === true,
+      squoosh: r.squoosh === true,
+      extreme: r.extreme === true,
       copyToClipboard,
       // Copy-only and the editor's format choice only mean something with clipboard copy on; on
       // their own they would silently skip a save, so they are dropped rather than half-applied.
       copyOnly: copyToClipboard && r.copyOnly === true,
       editorFormatChoice: copyToClipboard && r.editorFormatChoice === true,
       annotate: r.annotate === true,
+      largeEditor: r.largeEditor === true,
       padding: padding.value,
       filenameStyle: isFilenameStyle(r.filenameStyle) ? r.filenameStyle : "size",
       filePrefix: typeof r.filePrefix === "string" ? r.filePrefix.slice(0, FILENAME_PREFIX_LIMIT) : "",
@@ -197,6 +200,7 @@ export function assessOutput(
         mp,
         String(toMegapixels(caps.maxPixels)),
         String(maxDprFor(cssWidth, cssHeight, caps)),
+        caps.maxPixels >= CANVAS_MAX_PIXELS ? "area" : "memory",
       ),
     };
   }
@@ -221,10 +225,11 @@ export function maxDprFor(cssWidth: number, cssHeight: number, caps: Caps = DEFA
   return Math.max(1, Math.floor(Math.min(MAX_DPR, bySide, byPixels) * 2) / 2);
 }
 
-/** Which limit stops a larger density at this size: the canvas or the machine's pixel budget. */
-export function limitReason(cssWidth: number, cssHeight: number, caps: Caps = DEFAULT_CAPS): "canvas" | "memory" {
+/** Which limit stops a larger density at this size: a canvas side, the canvas area, or the RAM budget. */
+export function limitReason(cssWidth: number, cssHeight: number, caps: Caps = DEFAULT_CAPS): "side" | "area" | "memory" {
   const { bySide, byPixels } = fitFactors(cssWidth, cssHeight, caps);
-  return bySide <= byPixels ? "canvas" : "memory";
+  if (bySide <= byPixels) return "side";
+  return caps.maxPixels >= CANVAS_MAX_PIXELS ? "area" : "memory";
 }
 
 /** The height a mode's density options are checked against. `pageHeight` is the real full-page
@@ -243,13 +248,20 @@ function choicesFor(width: number, cssHeight: number, caps: Caps): Dpr[] {
 }
 
 /**
- * Every density the menu shows for this size: the fixed ladder plus the computed maximum. Higher
- * ladder steps are kept so the user can see they exist, and are disabled where they do not fit.
+ * Every density the menu shows for this size: the fixed ladder plus the computed maximum, and the
+ * subset that fits. Higher ladder steps stay visible but disabled where they do not fit.
  */
-export function densityChoices(width: number, height: number, mode: CaptureMode, caps: Caps = DEFAULT_CAPS, pageHeight?: number | null): Dpr[] {
+export function densityMenu(width: number, height: number, mode: CaptureMode, caps: Caps = DEFAULT_CAPS, pageHeight?: number | null): { choices: Dpr[]; allowed: Dpr[] } {
   // An Area or Element pick has no size until the user picks. A pick is never larger than the
   // viewport it is made in, so the viewport's computed maximum is offered as the upper bound.
-  return choicesFor(width, densityHeight(height, mode, pageHeight), caps);
+  const h = densityHeight(height, mode, pageHeight);
+  const choices = choicesFor(width, h, caps);
+  return { choices, allowed: choices.filter((dpr) => assessOutput(width, h, dpr, caps).verdict !== "reject") };
+}
+
+/** Every density the menu shows for this size. */
+export function densityChoices(width: number, height: number, mode: CaptureMode, caps: Caps = DEFAULT_CAPS, pageHeight?: number | null): Dpr[] {
+  return densityMenu(width, height, mode, caps, pageHeight).choices;
 }
 
 /**
@@ -259,8 +271,7 @@ export function densityChoices(width: number, height: number, mode: CaptureMode,
  * that would certainly be refused at capture time.
  */
 export function allowedDprs(width: number, height: number, mode: CaptureMode, caps: Caps = DEFAULT_CAPS, pageHeight?: number | null): Dpr[] {
-  const h = densityHeight(height, mode, pageHeight);
-  return choicesFor(width, h, caps).filter((dpr) => assessOutput(width, h, dpr, caps).verdict !== "reject");
+  return densityMenu(width, height, mode, caps, pageHeight).allowed;
 }
 
 /** The highest allowed density for a size, used for the hint and for a refused capture. */
@@ -279,7 +290,7 @@ export function validateRequest(input: unknown, caps: Caps = DEFAULT_CAPS, pageH
     return checked;
   }
   const estimateHeight = densityHeight(o.height, o.mode, pageHeight);
-  const assessment = assessOutput(o.width, estimateHeight, o.dpr, caps);
+  const assessment = assessOutput(o.width, estimateHeight, o.dpr, capsForFormat(caps, o.format, o.extreme));
   if (assessment.verdict === "reject") {
     return { ok: false, fields: ["width", "height", "dpr"], message: assessment.message };
   }

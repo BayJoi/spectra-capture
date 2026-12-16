@@ -69,15 +69,62 @@ const eightK = await page<{ disabled3x: boolean; disabled2x: boolean }>(`
 check("at 8K, 3× is greyed out (298 MP is past the canvas)", eightK.disabled3x === true, `3× disabled=${eightK.disabled3x}`);
 check("at 8K, 2× stays available (133 MP)", eightK.disabled2x === false, `2× disabled=${eightK.disabled2x}`);
 
+// 1920 × 1080 at 12× is 298.6 MP and at 16× is 530.8 MP: past Chromium's 268.4 MP canvas area.
+await page(`const w = document.getElementById('width'); w.value = '1920'; w.dispatchEvent(new Event('change')); const h = document.getElementById('height'); h.value = '1080'; h.dispatchEvent(new Event('change')); return {};`);
+await pause(300);
+const hd = await page<{ enabled: number[]; hint: string; title16: string; qualityDisabled: boolean }>(`
+  const select = document.getElementById('dpr');
+  const options = [...select.options];
+  const quality = document.getElementById('quality');
+  return {
+    enabled: options.filter(o => !o.disabled).map(o => Number(o.value)),
+    hint: document.getElementById('dpr-hint').textContent ?? '',
+    title16: options.find(o => o.value === '16')?.title ?? '',
+    qualityDisabled: quality.disabled,
+  };`);
+check("1920 × 1080 stops at 11×", Math.max(...hd.enabled) === 11 && !hd.enabled.includes(12) && !hd.enabled.includes(16), `enabled up to ${Math.max(...hd.enabled)}×`);
+check("the hint names the browser canvas area, not the machine", hd.hint.includes("268.4 MP") && hd.hint.includes("canvas") && !hd.hint.includes("machine"), hd.hint);
+check("the blocked 16× row explains why", hd.title16.includes("browser canvas") && hd.title16.includes("530.8 MP"), hd.title16);
+check("JPEG quality is disabled while PNG is selected", hd.qualityDisabled === true, `disabled=${hd.qualityDisabled}`);
+await page(`const box = document.getElementById('extreme'); box.checked = true; box.dispatchEvent(new Event('change')); return {};`);
+await pause(300);
+const hdMax = await page<{ enabled: number[]; hint: string; title16: string }>(`
+  const select = document.getElementById('dpr');
+  const options = [...select.options];
+  return {
+    enabled: options.filter(o => !o.disabled).map(o => Number(o.value)),
+    hint: document.getElementById('dpr-hint').textContent ?? '',
+    title16: options.find(o => o.value === '16')?.title ?? '',
+  };`);
+check("Max PNG unlocks 16× for this PNG", hdMax.enabled.includes(16) && hdMax.enabled.includes(34), `enabled up to ${Math.max(...hdMax.enabled)}×`);
+check("with Max PNG the hint names the side limit", hdMax.hint.includes("65 535 px") && hdMax.title16 === "", hdMax.hint);
+await page(`const box = document.getElementById('extreme'); box.checked = false; box.dispatchEvent(new Event('change')); return {};`);
+await pause(300);
+
 // A small viewport is limited by the machine, not by a fixed 16× ceiling.
 await page(`const r = document.getElementById('ratio'); r.value = 'free'; r.dispatchEvent(new Event('change')); return {};`);
 await page(`const w = document.getElementById('width'); w.value = '390'; w.dispatchEvent(new Event('change')); const h = document.getElementById('height'); h.value = '844'; h.dispatchEvent(new Event('change')); return {};`);
 await pause(300);
-const small = await page<{ highest: number; hint: string }>(`
+const small = await page<{ highest: number; hint: string; maxText: string; labelFits: boolean; labelClipped: boolean }>(`
   const options = [...document.getElementById('dpr').options].filter(o => !o.disabled).map(o => Number(o.value));
-  return { highest: Math.max(...options), hint: document.getElementById('dpr-hint').textContent };`);
+  const highest = Math.max(...options);
+  const select = document.getElementById('dpr');
+  const before = select.value;
+  select.value = String(highest);
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+  const value = document.querySelector('#dpr + .dd-button .dd-value');
+  const maxText = value.textContent;
+  const labelFits = value.scrollWidth <= value.clientWidth + 1;
+  select.value = before;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+  const labelClipped = [...document.querySelectorAll('.row-3 .flabel')]
+    .some((label) => label.scrollWidth > label.clientWidth + 1);
+  return { highest, hint: document.getElementById('dpr-hint').textContent, maxText, labelFits, labelClipped };`);
 check("a phone viewport reaches past 16×", small.highest > 16, `highest ${small.highest}×`);
 check("the hint names the machine's limit", /machine|canvas/.test(small.hint), small.hint);
+check("the top density is labelled Max and fits the closed control",
+  small.maxText === `${small.highest}× · Max` && small.labelFits, `${small.maxText} fits=${small.labelFits}`);
+check("the density, format and quality labels stay on one line", small.labelClipped === false, `clipped=${small.labelClipped}`);
 
 // Area and Element have no size until the pick. The viewport is the upper bound, so the same high
 // densities must be selectable in those modes too.
@@ -123,6 +170,20 @@ const adjusted = await page<{ value: string; hint: string }>(`
   return { value: document.getElementById('dpr').value, hint: document.getElementById('dpr-hint').textContent };`);
 check("a density that no longer fits is adjusted to one that does", adjusted.value === "1", `shows ${adjusted.value}×`);
 check("the adjustment is explained in the hint", adjusted.hint.includes("does not fit"), adjusted.hint);
+
+// 65,535 × 4,097 is just past the 2^28 canvas area, so no density fits and no row says Max.
+await page(`const w = document.getElementById('width'); w.value = '65535'; w.dispatchEvent(new Event('change')); const h = document.getElementById('height'); h.value = '4097'; h.dispatchEvent(new Event('change')); return {};`);
+await pause(300);
+const noFit = await page<{ allDisabled: boolean; maxLabels: string[]; hint: string }>(`
+  const options = [...document.getElementById('dpr').options];
+  return {
+    allDisabled: options.every(o => o.disabled),
+    maxLabels: options.filter(o => (o.textContent || '').includes('Max')).map(o => o.textContent),
+    hint: document.getElementById('dpr-hint').textContent,
+  };`);
+check("a size that fits no density has no Max label", noFit.allDisabled && noFit.maxLabels.length === 0,
+  `disabled=${noFit.allDisabled}, labels=${noFit.maxLabels.join(", ") || "none"}`);
+check("the no-fit hint says every density is too large", /too large at every density/.test(noFit.hint), noFit.hint);
 
 // Every mode × size: the density list is ascending, has no gap, and the hint names its top.
 type Menu = { values: number[]; enabled: number[]; shown: string; hint: string };
